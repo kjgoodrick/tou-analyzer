@@ -83,6 +83,8 @@ input,
 select {
   font: inherit;
   font-family: var(--font-sans);
+  font-size: 1rem;
+  touch-action: manipulation;
 }
 
 button,
@@ -273,10 +275,16 @@ main {
 .file-drop {
   display: grid;
   gap: 10px;
+  min-width: 0;
   border: 1px dashed var(--line);
   border-radius: 8px;
   background: var(--panel-soft);
   padding: 18px;
+}
+
+.file-drop input[type="file"] {
+  width: 100%;
+  min-width: 0;
 }
 
 .file-title {
@@ -294,11 +302,19 @@ main {
 .import-actions {
   display: grid;
   gap: 10px;
+  min-width: 0;
+}
+
+.import-actions button {
+  width: 100%;
+  min-width: 0;
 }
 
 .import-status {
   grid-column: 1 / -1;
+  min-width: 0;
   min-height: 1.5rem;
+  overflow-wrap: anywhere;
 }
 
 .import-status.error {
@@ -531,10 +547,17 @@ main {
   background: transparent;
   color: var(--muted);
   font-family: var(--font-sans);
-  font-size: 10px;
+  font-size: 1rem;
   font-weight: 720;
   line-height: 1;
   padding: 0;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.info-tip span {
+  font-size: 10px;
+  line-height: 1;
+  pointer-events: none;
 }
 
 .info-tip:hover,
@@ -564,12 +587,23 @@ main {
   text-align: left;
   transform: translate(-50%, 2px);
   transition: opacity 120ms ease, transform 120ms ease;
+  visibility: hidden;
 }
 
 .info-tip:hover::after,
-.info-tip:focus-visible::after {
+.info-tip:focus-visible::after,
+.info-tip.tooltip-active::after {
   opacity: 1;
   transform: translate(-50%, 0);
+  visibility: visible;
+}
+
+.info-tip.tooltip-dismissed::after,
+.info-tip.tooltip-dismissed:hover::after,
+.info-tip.tooltip-dismissed:focus-visible::after,
+.info-tip.tooltip-dismissed.tooltip-active::after {
+  opacity: 0;
+  visibility: hidden;
 }
 
 .controls-grid label:last-child .info-tip::after {
@@ -579,7 +613,8 @@ main {
 }
 
 .controls-grid label:last-child .info-tip:hover::after,
-.controls-grid label:last-child .info-tip:focus-visible::after {
+.controls-grid label:last-child .info-tip:focus-visible::after,
+.controls-grid label:last-child .info-tip.tooltip-active::after {
   transform: translate(0, 0);
 }
 
@@ -590,7 +625,8 @@ main {
 }
 
 .controls-grid label:nth-last-child(2) .info-tip:hover::after,
-.controls-grid label:nth-last-child(2) .info-tip:focus-visible::after {
+.controls-grid label:nth-last-child(2) .info-tip:focus-visible::after,
+.controls-grid label:nth-last-child(2) .info-tip.tooltip-active::after {
   transform: translate(0, 0);
 }
 
@@ -1023,6 +1059,27 @@ tbody tr.bill-group:nth-child(4n + 2) td {
   .scenario-metrics,
   .controls-grid {
     grid-template-columns: 1fr;
+  }
+
+  .controls-grid .label-row {
+    position: relative;
+  }
+
+  .controls-grid label .info-tip {
+    position: static;
+  }
+
+  .controls-grid label .info-tip::after {
+    right: auto;
+    left: 0;
+    width: min(230px, calc(100vw - 32px));
+    transform: translate(0, 2px);
+  }
+
+  .controls-grid label .info-tip:hover::after,
+  .controls-grid label .info-tip:focus-visible::after,
+  .controls-grid label .info-tip.tooltip-active::after {
+    transform: translate(0, 0);
   }
 
   .chart-card.wide {

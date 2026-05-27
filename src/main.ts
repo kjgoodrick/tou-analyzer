@@ -34,8 +34,11 @@ let scenarioInputs: ScenarioInputs = {
   evOffPeakShare: 0.9
 };
 let resizeHandlerBound = false;
+let infoTipDismissalBound = false;
 let resizeRedrawTimer: number | null = null;
 let chartRenderGeneration = 0;
+let lastInfoTipActivationAt = 0;
+let lastInfoTipActivationScrollY = 0;
 
 type ThemeChoice = "light" | "dark" | "system";
 type ResolvedTheme = "light" | "dark";
@@ -213,7 +216,7 @@ function rootMarkup(): string {
                   type="button"
                   aria-label="Nearly all homes are single phase. If your home is three phase, it will be indicated on your bill."
                   data-tooltip="Nearly all homes are single phase. If your home is three phase, it will be indicated on your bill."
-                >i</button>
+                ><span aria-hidden="true">i</span></button>
               </span>
               <select id="service-phase">
                 <option value="single">Single-phase</option>
@@ -240,7 +243,7 @@ function rootMarkup(): string {
                   type="button"
                   aria-label="Paperless billing applies a monthly credit of 50 cents."
                   data-tooltip="Paperless billing applies a monthly credit of 50 cents."
-                >i</button>
+                ><span aria-hidden="true">i</span></button>
               </span>
               <span id="paperless-credit" class="segmented" role="group" aria-label="Paperless billing credit">
                 <button type="button" data-value="yes">Yes</button>
@@ -350,7 +353,7 @@ function rootMarkup(): string {
                     type="button"
                     aria-label="Fraction of the current on-peak kWh moved to off-peak hours; 100% leaves no on-peak energy."
                     data-tooltip="Fraction of the current on-peak kWh moved to off-peak hours; 100% leaves no on-peak energy."
-                  >i</button>
+                  ><span aria-hidden="true">i</span></button>
                 </span>
                 <input id="shift-percent" type="range" min="0" max="100" step="1" />
                 <strong id="shift-label"></strong>
@@ -363,7 +366,7 @@ function rootMarkup(): string {
                     type="button"
                     aria-label="Use this for EVs you may add later. Do not include EV charging already present in the loaded usage data."
                     data-tooltip="Use this for EVs you may add later. Do not include EV charging already present in the loaded usage data."
-                  >i</button>
+                  ><span aria-hidden="true">i</span></button>
                 </span>
                 <input id="ev-count" type="number" step="1" min="0" />
               </label>
@@ -402,6 +405,7 @@ function rootMarkup(): string {
 
 function bindStaticEvents(): void {
   bindResizeRedraw();
+  bindInfoTipDismissal();
   const themeToggle = document.querySelector<HTMLButtonElement>("#theme-toggle");
   if (themeToggle) {
     updateThemeButton(selectedTheme());
@@ -448,6 +452,88 @@ function bindResizeRedraw(): void {
       resizeRedrawTimer = null;
       renderDashboard(true);
     }, 160);
+  });
+}
+
+function infoTipFromTarget(target: EventTarget | null): HTMLButtonElement | null {
+  if (!(target instanceof Element)) return null;
+  return target.closest<HTMLButtonElement>(".info-tip");
+}
+
+function showIntentForInfoTip(button: HTMLButtonElement): void {
+  markInfoTipActivation();
+  for (const infoTip of document.querySelectorAll<HTMLButtonElement>(".info-tip")) {
+    infoTip.classList.toggle("tooltip-dismissed", infoTip !== button);
+  }
+}
+
+function markInfoTipActivation(): void {
+  lastInfoTipActivationAt = window.performance.now();
+  lastInfoTipActivationScrollY = window.scrollY;
+}
+
+function dismissInfoTipsAfterScroll(): void {
+  const activationAgeMs = window.performance.now() - lastInfoTipActivationAt;
+  const scrollDelta = Math.abs(window.scrollY - lastInfoTipActivationScrollY);
+  if (activationAgeMs < 250 && scrollDelta < 32) return;
+  dismissInfoTips();
+}
+
+function dismissInfoTips(): void {
+  for (const button of document.querySelectorAll<HTMLButtonElement>(".info-tip")) {
+    button.classList.add("tooltip-dismissed");
+    button.classList.remove("tooltip-active");
+  }
+
+  const activeElement = document.activeElement;
+  if (activeElement instanceof HTMLElement && activeElement.matches(".info-tip")) {
+    activeElement.blur();
+  }
+
+  for (const popover of document.querySelectorAll<HTMLDivElement>(".rider-popover.visible")) {
+    popover.classList.remove("visible");
+    popover.hidden = true;
+    if (popover.id) {
+      document.querySelector<HTMLButtonElement>(`.info-tip[aria-describedby="${popover.id}"]`)?.setAttribute("aria-expanded", "false");
+    }
+  }
+}
+
+function bindInfoTipDismissal(): void {
+  if (infoTipDismissalBound) return;
+  infoTipDismissalBound = true;
+
+  const dismiss = () => dismissInfoTips();
+  window.addEventListener("scroll", dismissInfoTipsAfterScroll, { capture: true, passive: true });
+  window.addEventListener("touchmove", dismiss, { passive: true });
+  window.addEventListener("wheel", dismiss, { passive: true });
+  window.addEventListener("resize", dismiss, { passive: true });
+
+  document.addEventListener("pointerdown", event => {
+    const button = infoTipFromTarget(event.target);
+    if (button) showIntentForInfoTip(button);
+    else dismissInfoTips();
+  });
+  document.addEventListener("click", event => {
+    const button = infoTipFromTarget(event.target);
+    if (!button || button.classList.contains("rider-tip")) return;
+    event.preventDefault();
+    const wasActive = button.classList.contains("tooltip-active");
+    dismissInfoTips();
+    if (!wasActive) {
+      markInfoTipActivation();
+      button.classList.remove("tooltip-dismissed");
+      button.classList.add("tooltip-active");
+    }
+  });
+  document.addEventListener("mouseover", event => {
+    const button = infoTipFromTarget(event.target);
+    if (button) showIntentForInfoTip(button);
+  });
+  document.addEventListener("focusin", event => {
+    const button = infoTipFromTarget(event.target);
+    if (button) showIntentForInfoTip(button);
+    else dismissInfoTips();
   });
 }
 
@@ -593,7 +679,7 @@ function render(): void {
     ? ` ${formatKwh(currentImport.kwhClippedToZero)} from ${currentImport.negativeRowsClipped} negative rows was clipped to zero.`
     : "";
   setImportStatus(
-    `${formatNumber(importIntervalCount(currentImport))} intervals loaded from ${currentImport.sourceName}. Saved locally in this browser.${clipped}`
+    `${formatNumber(importIntervalCount(currentImport))} intervals loaded from ${importSourceLabel(currentImport)}. Saved locally in this browser.${clipped}`
   );
   bindDashboardEvents();
   renderDashboard();
@@ -643,6 +729,17 @@ function renderScenarioOnly(): void {
 
 function importIntervalCount(result: ImportResult): number {
   return result.usageSummary?.intervalCount ?? result.rows.length;
+}
+
+function importSourceLabel(result: ImportResult): string {
+  const publishedProfile = PUBLISHED_PROFILES.find(profile => {
+    return [
+      result.sourceName,
+      result.dataSource?.sourceName,
+      result.dataSource?.file?.name
+    ].includes(profile.fileName);
+  });
+  return publishedProfile?.label ?? result.sourceName;
 }
 
 function compareCurrentImport(result: ImportResult): RateComparison {
@@ -751,7 +848,7 @@ function metric(label: string, value: string, note: string, className = ""): str
 }
 
 function infoButton(tooltip: string): string {
-  return `<button class="info-tip" type="button" aria-label="${tooltip}" data-tooltip="${tooltip}">i</button>`;
+  return `<button class="info-tip" type="button" aria-label="${tooltip}" data-tooltip="${tooltip}"><span aria-hidden="true">i</span></button>`;
 }
 
 function renderTables(comparison: RateComparison): void {
@@ -803,7 +900,7 @@ function renderTables(comparison: RateComparison): void {
             <th>
               <span class="label-row table-label-row">
                 Riders
-                <button class="info-tip rider-tip" type="button" aria-label="Rider schedule details" aria-describedby="rider-popover">i</button>
+                <button class="info-tip rider-tip" type="button" aria-label="Rider schedule details" aria-describedby="rider-popover"><span aria-hidden="true">i</span></button>
               </span>
             </th>
             <th>Taxes</th>
@@ -833,6 +930,9 @@ function bindRiderPopover(container: HTMLElement): void {
   const button = container.querySelector<HTMLButtonElement>(".rider-tip");
   const popover = container.querySelector<HTMLDivElement>("#rider-popover");
   if (!button || !popover) return;
+  let pointerActivationAt = 0;
+
+  const isRecentPointerActivation = () => window.performance.now() - pointerActivationAt < 500;
 
   const placePopover = () => {
     popover.hidden = false;
@@ -856,12 +956,26 @@ function bindRiderPopover(container: HTMLElement): void {
   };
 
   button.setAttribute("aria-expanded", "false");
-  button.addEventListener("mouseenter", placePopover);
-  button.addEventListener("focus", placePopover);
+  button.addEventListener("pointerdown", () => {
+    pointerActivationAt = window.performance.now();
+  });
+  button.addEventListener("touchstart", () => {
+    pointerActivationAt = window.performance.now();
+  }, { passive: true });
+  button.addEventListener("mouseenter", () => {
+    if (!isRecentPointerActivation()) placePopover();
+  });
+  button.addEventListener("focus", () => {
+    if (!isRecentPointerActivation()) placePopover();
+  });
   button.addEventListener("click", event => {
     event.preventDefault();
-    if (popover.hidden) placePopover();
-    else hidePopover();
+    if (popover.hidden) {
+      markInfoTipActivation();
+      placePopover();
+    } else {
+      hidePopover();
+    }
   });
   button.addEventListener("mouseleave", hidePopover);
   button.addEventListener("blur", hidePopover);

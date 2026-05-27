@@ -11,7 +11,7 @@ export interface PublishedProfile {
 export const PUBLISHED_PROFILES: PublishedProfile[] = [
   {
     id: "schedule-1-residential-average-2021-2023",
-    label: "sample data",
+    label: "Utah residential sample profile (2021-2023)",
     fileName: "schedule-1-residential-average-2021-2023-duckdb-wasm.parquet",
     path: "/sample-data/schedule-1-residential-average-2021-2023-duckdb-wasm.parquet"
   }
