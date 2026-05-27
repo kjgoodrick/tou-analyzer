@@ -47,6 +47,10 @@ const MONTH_NAMES = [
 
 type RenderGuard = () => boolean;
 
+export interface ChartResizeHandle {
+  resize(): Promise<void> | void;
+}
+
 function alwaysCurrent(): boolean {
   // Default for standalone chart calls; dashboard redraws pass a guard that rejects stale async renders after data reloads.
   return true;
@@ -100,6 +104,16 @@ function setPlotDomain(plotElement: HTMLElement, domain: number[]): void {
     update?: () => void;
   };
   if (plot?.setAttribute?.("xDomain", toDates(domain))) plot.update?.();
+}
+
+function setPlotWidth(plotElement: HTMLElement, width: number): boolean {
+  const plot = (plotElement as HTMLInputElement).value as unknown as {
+    setAttribute?: (name: string, value: unknown) => boolean;
+    update?: () => void;
+  };
+  if (!plot?.setAttribute?.("width", width)) return false;
+  plot.update?.();
+  return true;
 }
 
 function plotXRange(plotElement: HTMLElement): number[] {
@@ -168,6 +182,7 @@ function chartWidth(container: HTMLElement): number {
 }
 
 interface LinkedState {
+  container: HTMLElement;
   overviewRange: ReturnType<typeof vg.Selection.single>;
   detailRange: ReturnType<typeof vg.Selection.single>;
   hoverLabelCutoff?: vg.Param<Date>;
@@ -180,7 +195,17 @@ interface LinkedState {
   bottom: HTMLElement;
 }
 
-function attachLinkedInteractions(state: LinkedState): void {
+function resizeUsagePlots(state: LinkedState): void {
+  const width = chartWidth(state.container);
+  const plotWidth = Math.max(1, width - USAGE_MARGIN_LEFT - 16);
+  state.labelFlipShare = HOVER_LABEL_ESTIMATED_WIDTH / plotWidth;
+  state.labelInsideShare = HOVER_LABEL_INSIDE_ESTIMATED_WIDTH / plotWidth;
+  setPlotWidth(state.top, width);
+  setPlotWidth(state.middle, width);
+  setPlotWidth(state.bottom, width);
+}
+
+function attachLinkedInteractions(state: LinkedState): ChartResizeHandle {
   const syncDomains = () => {
     const overview = asDomain(state.overviewRange.value) || state.fullDomain;
     const detail = asDomain(state.detailRange.value);
@@ -309,6 +334,12 @@ function attachLinkedInteractions(state: LinkedState): void {
   }
 
   syncDomains();
+  return {
+    resize() {
+      resizeUsagePlots(state);
+      syncDomains();
+    }
+  };
 }
 
 function zoomInterval(interactor: any, event: WheelEvent): boolean {
@@ -408,21 +439,23 @@ export async function renderUsageChart(
   usage: ImportResult,
   isCurrent: RenderGuard = alwaysCurrent,
   scope = ""
-): Promise<void> {
-  if (!isCurrent()) return;
-  container.replaceChildren();
-  if (!(usage.usageSummary?.intervalCount ?? usage.rows.length)) return;
+): Promise<ChartResizeHandle | null> {
+  if (!isCurrent()) return null;
+  if (!(usage.usageSummary?.intervalCount ?? usage.rows.length)) {
+    container.replaceChildren();
+    return null;
+  }
   await ensureUsageTable(usage);
-  if (!isCurrent()) return;
+  if (!isCurrent()) return null;
   const usageTable = scopedTableName(TABLE_USAGE, scope);
   if (usageTable !== TABLE_USAGE) {
     await execSql(`CREATE OR REPLACE TABLE ${usageTable} AS SELECT * FROM ${TABLE_USAGE}`);
-    if (!isCurrent()) return;
+    if (!isCurrent()) return null;
   }
   const [extent] = await queryJson<{ lo: string; hi: string }>(
     `SELECT min(timestamp_local) AS lo, max(timestamp_end_local) AS hi FROM ${usageTable}`
   );
-  if (!isCurrent()) return;
+  if (!isCurrent()) return null;
   const width = chartWidth(container);
   const plotWidth = Math.max(1, width - USAGE_MARGIN_LEFT - 16);
   const labelFlipShare = HOVER_LABEL_ESTIMATED_WIDTH / plotWidth;
@@ -443,7 +476,7 @@ SELECT
 FROM ${usageTable} AS usage
 ORDER BY timestamp_local, read_time_occurrence, interval_index
 `.trim());
-  if (!isCurrent()) return;
+  if (!isCurrent()) return null;
   const fullDomain = [asMillis(extent.lo), asMillis(extent.hi)];
   const overviewRange = vg.Selection.single();
   const detailRange = vg.Selection.single();
@@ -566,9 +599,10 @@ ORDER BY timestamp_local, read_time_occurrence, interval_index
     ...commonOptions(width, 110)
   ) as HTMLElement;
 
-  if (!isCurrent()) return;
+  if (!isCurrent()) return null;
   container.replaceChildren(top, middle, bottom);
-  attachLinkedInteractions({
+  return attachLinkedInteractions({
+    container,
     overviewRange,
     detailRange,
     hoverLabelCutoff,
@@ -758,10 +792,12 @@ async function renderPairedBillChart(
     markTouHigher?: boolean;
   } = {},
   isCurrent: RenderGuard = alwaysCurrent
-): Promise<void> {
-  if (!isCurrent()) return;
-  element.replaceChildren();
-  if (!groups.length) return;
+): Promise<ChartResizeHandle | null> {
+  if (!isCurrent()) return null;
+  if (!groups.length) {
+    element.replaceChildren();
+    return null;
+  }
   const rows = pairedBillRows(groups);
   await loadObjectsTable(tableName, rows, {
     types: {
@@ -773,7 +809,7 @@ async function renderPairedBillChart(
       title: "VARCHAR"
     }
   });
-  if (!isCurrent()) return;
+  if (!isCurrent()) return null;
   const width = chartWidth(element);
   const { groupStep } = pairedGeometry(groups.length);
   const centers = groups.map((_, index) => index * groupStep);
@@ -790,13 +826,13 @@ async function renderPairedBillChart(
     await loadObjectsTable(`${tableName}_missing`, missingRows, {
       types: { x1: "DOUBLE", x2: "DOUBLE", yMax: "DOUBLE", title: "VARCHAR" }
     });
-    if (!isCurrent()) return;
+    if (!isCurrent()) return null;
   }
   if (options.markTouHigher && touHigherRows.length) {
     await loadObjectsTable(`${tableName}_tou_higher`, touHigherRows, {
       types: { x1: "DOUBLE", x2: "DOUBLE", yMax: "DOUBLE", title: "VARCHAR" }
     });
-    if (!isCurrent()) return;
+    if (!isCurrent()) return null;
   }
   const marks: unknown[] = [];
   if (missingRows.length) {
@@ -861,18 +897,27 @@ async function renderPairedBillChart(
     vg.colorRange([SERIES_COLORS.standard, SERIES_COLORS.tou]),
     vg.yGrid(true)
   ) as HTMLElement;
-  if (!isCurrent()) return;
+  if (!isCurrent()) return null;
   element.replaceChildren(plot);
+  const applyOverlay = () => {
+    const svg = plot.querySelector("svg");
+    if (!svg) return;
+    if (missingRows.length) ensureHatchPattern(svg, "var(--missing-hatch)", "forward", missingPatternId);
+    if (options.markTouHigher && touHigherRows.length) {
+      ensureHatchPattern(svg, "var(--tou-higher-hatch)", "back", touHigherPatternId);
+    }
+  };
   if (missingRows.length || (options.markTouHigher && touHigherRows.length)) {
-    schedulePlotOverlay(plot, () => {
-      const svg = plot.querySelector("svg");
-      if (!svg) return;
-      if (missingRows.length) ensureHatchPattern(svg, "var(--missing-hatch)", "forward", missingPatternId);
-      if (options.markTouHigher && touHigherRows.length) {
-        ensureHatchPattern(svg, "var(--tou-higher-hatch)", "back", touHigherPatternId);
-      }
-    });
+    schedulePlotOverlay(plot, applyOverlay);
   }
+  return {
+    resize() {
+      const changed = setPlotWidth(plot, chartWidth(element));
+      if (changed && (missingRows.length || (options.markTouHigher && touHigherRows.length))) {
+        schedulePlotOverlay(plot, applyOverlay);
+      }
+    }
+  };
 }
 
 async function renderBarChart(
@@ -901,10 +946,12 @@ async function renderBarChart(
     yMax?: number;
   },
   isCurrent: RenderGuard = alwaysCurrent
-): Promise<void> {
-  if (!isCurrent()) return;
-  element.replaceChildren();
-  if (!rows.length) return;
+): Promise<ChartResizeHandle | null> {
+  if (!isCurrent()) return null;
+  if (!rows.length) {
+    element.replaceChildren();
+    return null;
+  }
   const types: Record<string, string> = {
     [options.x]: "VARCHAR",
     [options.fill]: "VARCHAR"
@@ -912,7 +959,7 @@ async function renderBarChart(
   if (options.group) types[options.group] = "VARCHAR";
   if ("title" in rows[0]) types.title = "VARCHAR";
   await loadObjectsTable(tableName, rows, { types });
-  if (!isCurrent()) return;
+  if (!isCurrent()) return null;
   const width = chartWidth(element);
   const height = options.height ?? 320;
   const marginBottom = options.group ? 62 : 48;
@@ -954,7 +1001,7 @@ async function renderBarChart(
         title: "VARCHAR"
       }
     });
-    if (!isCurrent()) return;
+    if (!isCurrent()) return null;
   }
   if (touHigherRows.length) {
     await loadObjectsTable(`${tableName}_tou_higher`, touHigherRows, {
@@ -964,7 +1011,7 @@ async function renderBarChart(
         title: "VARCHAR"
       }
     });
-    if (!isCurrent()) return;
+    if (!isCurrent()) return null;
   }
   const marks: unknown[] = [];
   if (missingRows.length) {
@@ -1027,16 +1074,25 @@ async function renderBarChart(
     vg.colorRange(options.colorRange),
     vg.yGrid(true)
   ) as HTMLElement;
-  if (!isCurrent()) return;
+  if (!isCurrent()) return null;
   element.replaceChildren(plot);
+  const applyOverlay = () => {
+    const svg = plot.querySelector("svg");
+    if (!svg) return;
+    if (missingRows.length) ensureHatchPattern(svg, "var(--missing-hatch)", "forward", missingPatternId);
+    if (touHigherRows.length) ensureHatchPattern(svg, "var(--tou-higher-hatch)", "back", touHigherPatternId);
+  };
   if (missingRows.length || touHigherRows.length) {
-    schedulePlotOverlay(plot, () => {
-      const svg = plot.querySelector("svg");
-      if (!svg) return;
-      if (missingRows.length) ensureHatchPattern(svg, "var(--missing-hatch)", "forward", missingPatternId);
-      if (touHigherRows.length) ensureHatchPattern(svg, "var(--tou-higher-hatch)", "back", touHigherPatternId);
-    });
+    schedulePlotOverlay(plot, applyOverlay);
   }
+  return {
+    resize() {
+      const changed = setPlotWidth(plot, chartWidth(element));
+      if (changed && (missingRows.length || touHigherRows.length)) {
+        schedulePlotOverlay(plot, applyOverlay);
+      }
+    }
+  };
 }
 
 function hourTickFormat(value: unknown): string {
@@ -1062,6 +1118,14 @@ function monthFacetRows(columns: number, yMax: number): Record<string, string | 
   }));
 }
 
+interface MonthlyProfileResizeHandle extends ChartResizeHandle {
+  columns: number;
+}
+
+function monthlyProfileColumns(width: number): number {
+  return width < 720 ? 2 : 4;
+}
+
 async function renderMonthlyLoadProfiles(
   element: HTMLElement,
   comparison: RateComparison,
@@ -1069,14 +1133,16 @@ async function renderMonthlyLoadProfiles(
   tableName: string,
   usageTable: string,
   isCurrent: RenderGuard = alwaysCurrent
-): Promise<void> {
-  if (!isCurrent()) return;
-  element.replaceChildren();
-  if (!(usage.usageSummary?.intervalCount ?? usage.rows.length)) return;
+): Promise<MonthlyProfileResizeHandle | null> {
+  if (!isCurrent()) return null;
+  if (!(usage.usageSummary?.intervalCount ?? usage.rows.length)) {
+    element.replaceChildren();
+    return null;
+  }
   await ensureUsageTable(usage);
-  if (!isCurrent()) return;
+  if (!isCurrent()) return null;
   const width = chartWidth(element);
-  const columns = width < 720 ? 2 : 4;
+  const columns = monthlyProfileColumns(width);
   const rowsPerChart = Math.ceil(12 / columns);
   const monthTable = `${tableName}_months`;
   const peakTable = `${tableName}_peak`;
@@ -1106,12 +1172,12 @@ FROM ${usageTable}
 GROUP BY month_index, facet_col, facet_row, hour
 ORDER BY month_index, hour
 `.trim());
-  if (!isCurrent()) return;
+  if (!isCurrent()) return null;
 
   const [maxRow] = await queryJson<{ yMax: number }>(
     `SELECT COALESCE(max(avg_kwh), 0) AS yMax FROM ${tableName}`
   );
-  if (!isCurrent()) return;
+  if (!isCurrent()) return null;
   const yMax = niceMax(Number(maxRow?.yMax ?? 0) * 1.08);
   const monthRows = monthFacetRows(columns, yMax);
   const monthsWithData = new Set(
@@ -1119,7 +1185,7 @@ ORDER BY month_index, hour
       `SELECT DISTINCT month_index FROM ${tableName}`
     )).map(row => Number(row.month_index))
   );
-  if (!isCurrent()) return;
+  if (!isCurrent()) return null;
   const peakRows = monthRows.map(row => ({
     ...row,
     start_hour: 18,
@@ -1156,7 +1222,7 @@ ORDER BY month_index, hour
     loadObjectsTable(emptyTable, emptyRows.length ? emptyRows : [{ month_index: -1, facet_col: -1, facet_row: -1, empty_x: 12, empty_y: yMax / 2, label: "" }]),
     loadObjectsTable(shareTable, shareRows.length ? shareRows : [{ month_index: -1, facet_col: -1, facet_row: -1, share_x: 20, label_y: yMax, share: "", title: "" }])
   ]);
-  if (!isCurrent()) return;
+  if (!isCurrent()) return null;
 
   const peakPatternId = `${tableName}-peak-hatch`;
   const plot = vg.plot(
@@ -1260,14 +1326,22 @@ ORDER BY month_index, hour
     vg.fyPaddingInner(0.22)
   ) as HTMLElement;
 
-  if (!isCurrent()) return;
+  if (!isCurrent()) return null;
   element.replaceChildren(plot);
-  schedulePlotOverlay(plot, () => {
+  const applyOverlay = () => {
     const svg = plot.querySelector("svg");
     if (!svg) return;
     ensureHatchPattern(svg, MONTHLY_PROFILE_TOU_COLOR, "forward", peakPatternId);
     colorMonthlyProfileShareLabels(svg);
-  });
+  };
+  schedulePlotOverlay(plot, applyOverlay);
+  return {
+    columns,
+    resize() {
+      const changed = setPlotWidth(plot, chartWidth(element));
+      if (changed) schedulePlotOverlay(plot, applyOverlay);
+    }
+  };
 }
 
 function colorMonthlyProfileShareLabels(svg: SVGSVGElement): void {
@@ -1285,8 +1359,8 @@ export async function renderSummaryCharts(comparison: RateComparison, slots: {
   monthlyPeak: HTMLElement;
   annualPeak: HTMLElement;
   monthlyProfile: HTMLElement;
-}, usage: ImportResult, scope = "", isCurrent: RenderGuard = alwaysCurrent): Promise<void> {
-  if (!isCurrent()) return;
+}, usage: ImportResult, scope = "", isCurrent: RenderGuard = alwaysCurrent): Promise<ChartResizeHandle | null> {
+  if (!isCurrent()) return null;
   const monthlyBillsTable = scopedTableName(TABLE_MONTHLY_BILLS, scope);
   const annualBillsTable = scopedTableName(TABLE_ANNUAL_BILLS, scope);
   const monthlyPeakTable = scopedTableName(TABLE_MONTHLY_PEAK, scope);
@@ -1295,9 +1369,9 @@ export async function renderSummaryCharts(comparison: RateComparison, slots: {
   const usageTable = scopedTableName(TABLE_USAGE, scope);
   if (usageTable !== TABLE_USAGE) {
     await ensureUsageTable(usage);
-    if (!isCurrent()) return;
+    if (!isCurrent()) return null;
     await execSql(`CREATE OR REPLACE TABLE ${usageTable} AS SELECT * FROM ${TABLE_USAGE}`);
-    if (!isCurrent()) return;
+    if (!isCurrent()) return null;
   }
   const monthlyBillGroups = comparison.monthly.map((month, index) => ({
     group: month.month,
@@ -1348,7 +1422,13 @@ export async function renderSummaryCharts(comparison: RateComparison, slots: {
     .map((month, index) => (month.touMinusStandard > 0 ? index : -1))
     .filter(index => index >= 0);
   const monthlyEnergyMax = niceMax(Math.max(...comparison.monthly.map(month => month.totalKwh)) * 1.04);
-  await Promise.all([
+  let [
+    monthlyProfileHandle,
+    monthlyBillsHandle,
+    annualBillsHandle,
+    monthlyPeakHandle,
+    annualPeakHandle
+  ] = await Promise.all([
     renderMonthlyLoadProfiles(slots.monthlyProfile, comparison, usage, monthlyProfileTable, usageTable, isCurrent),
     renderPairedBillChart(slots.monthlyBills, monthlyBillsTable, monthlyBillGroups, {
       markTouHigher: true
@@ -1384,4 +1464,29 @@ export async function renderSummaryCharts(comparison: RateComparison, slots: {
       colorRange: [SERIES_COLORS.offPeak, SERIES_COLORS.onPeak]
     }, isCurrent)
   ]);
+  if (!isCurrent()) return null;
+
+  return {
+    async resize() {
+      monthlyBillsHandle?.resize();
+      annualBillsHandle?.resize();
+      monthlyPeakHandle?.resize();
+      annualPeakHandle?.resize();
+
+      const nextColumns = monthlyProfileColumns(chartWidth(slots.monthlyProfile));
+      if (monthlyProfileHandle?.columns === nextColumns) {
+        monthlyProfileHandle.resize();
+        return;
+      }
+      const nextProfileHandle = await renderMonthlyLoadProfiles(
+        slots.monthlyProfile,
+        comparison,
+        usage,
+        monthlyProfileTable,
+        usageTable,
+        isCurrent
+      );
+      if (isCurrent()) monthlyProfileHandle = nextProfileHandle;
+    }
+  };
 }

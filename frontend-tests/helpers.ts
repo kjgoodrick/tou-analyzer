@@ -72,6 +72,22 @@ export async function waitForCharts(page: Page): Promise<void> {
   }
 }
 
+export async function tagPlotElements(page: Page, selector: string, prefix: string): Promise<string[]> {
+  return page.locator(selector).evaluateAll((elements, markerPrefix) => {
+    return elements.map((element, index) => {
+      const id = `${markerPrefix}-${index}`;
+      (element as HTMLElement).dataset.testPlotId = id;
+      return id;
+    });
+  }, prefix);
+}
+
+export async function plotElementTags(page: Page, selector: string): Promise<(string | null)[]> {
+  return page.locator(selector).evaluateAll(elements => {
+    return elements.map(element => (element as HTMLElement).dataset.testPlotId ?? null);
+  });
+}
+
 export async function metricByLabel(page: Page, label: string): Promise<Locator> {
   const metric = page.locator(".metric", { has: page.locator(".metric-label", { hasText: label }) }).first();
   await expect(metric).toBeVisible();

@@ -9,7 +9,7 @@ import { formatDateRange, formatKwh, formatMoney, formatNumber, formatPercent, m
 import { importPublishedProfile, PUBLISHED_PROFILES } from "./publishedProfiles";
 import { DEFAULT_BILLING_ASSUMPTIONS, RIDER_DETAILS } from "./rates";
 import { clearCurrentImport, loadCurrentImport, saveCurrentImport } from "./storage";
-import { renderSummaryCharts, renderUsageChart } from "./charts";
+import { renderSummaryCharts, renderUsageChart, type ChartResizeHandle } from "./charts";
 import { importUsageFile, warmUsageDatabase } from "./mosaicData";
 import {
   BillingAssumptions,
@@ -37,8 +37,20 @@ let resizeHandlerBound = false;
 let infoTipDismissalBound = false;
 let resizeRedrawTimer: number | null = null;
 let chartRenderGeneration = 0;
+let chartLayoutWidthKey: string | null = null;
+let usageChartHandle: ChartResizeHandle | null = null;
+let summaryChartsHandle: ChartResizeHandle | null = null;
 let lastInfoTipActivationAt = 0;
 let lastInfoTipActivationScrollY = 0;
+
+const CHART_WIDTH_SELECTORS = [
+  "#usage-chart",
+  "#monthly-bills-chart",
+  "#annual-bills-chart",
+  "#monthly-peak-chart",
+  "#annual-peak-chart",
+  "#monthly-profile-chart"
+] as const;
 
 type ThemeChoice = "light" | "dark" | "system";
 type ResolvedTheme = "light" | "dark";
@@ -450,9 +462,51 @@ function bindResizeRedraw(): void {
     if (resizeRedrawTimer) window.clearTimeout(resizeRedrawTimer);
     resizeRedrawTimer = window.setTimeout(() => {
       resizeRedrawTimer = null;
-      renderDashboard(true);
+      resizeChartsForLayout();
     }, 160);
   });
+}
+
+function measuredChartWidth(element: HTMLElement): number {
+  return Math.max(420, Math.floor(element.getBoundingClientRect().width || 760));
+}
+
+function currentChartLayoutWidthKey(): string | null {
+  const widths = CHART_WIDTH_SELECTORS.flatMap(selector => {
+    const element = document.querySelector<HTMLElement>(selector);
+    return element ? [measuredChartWidth(element)] : [];
+  });
+  return widths.length ? widths.join("|") : null;
+}
+
+function resetChartHandles(): void {
+  chartLayoutWidthKey = null;
+  usageChartHandle = null;
+  summaryChartsHandle = null;
+}
+
+function resizeChartsForLayout(): void {
+  const nextKey = currentChartLayoutWidthKey();
+  if (!nextKey || nextKey === chartLayoutWidthKey) return;
+  chartLayoutWidthKey = nextKey;
+  for (const handle of [usageChartHandle, summaryChartsHandle]) {
+    resizeChartHandle(handle);
+  }
+}
+
+function resizeChartHandle(handle: ChartResizeHandle | null): void {
+  if (!handle) return;
+  void Promise.resolve(handle.resize()).catch(error => {
+    console.error("Unable to resize chart", error);
+  });
+}
+
+function settleChartLayoutAfterRender(handle: ChartResizeHandle | null, renderLayoutWidthKey: string | null): void {
+  const nextKey = currentChartLayoutWidthKey();
+  chartLayoutWidthKey = nextKey;
+  if (nextKey && nextKey !== renderLayoutWidthKey) {
+    resizeChartHandle(handle);
+  }
 }
 
 function infoTipFromTarget(target: EventTarget | null): HTMLButtonElement | null {
@@ -638,6 +692,7 @@ function bindSegmented(selector: string, value: string, onChange: (value: string
 
 async function runImport(loader: () => Promise<ImportResult>): Promise<void> {
   chartRenderGeneration += 1;
+  resetChartHandles();
   setImportStatus("Loading data...");
   try {
     const result = await loader();
@@ -669,6 +724,7 @@ function render(): void {
 
   const dashboard = document.querySelector<HTMLElement>("#dashboard");
   if (!currentImport) {
+    resetChartHandles();
     setImportStatus("No data loaded. Import a local file or load the sample dataset.");
     dashboard?.classList.add("hidden");
     return;
@@ -695,31 +751,52 @@ function renderDashboard(redrawCharts = true): void {
   renderTables(comparison);
 
   if (redrawCharts) {
-    const chartRun = chartRenderGeneration + 1;
-    chartRenderGeneration = chartRun;
-    const isCurrentChartRun = () => chartRenderGeneration === chartRun;
-    const chartScope = `run_${chartRun}`;
-    const usageChart = document.querySelector<HTMLElement>("#usage-chart");
-    if (usageChart) {
-      renderUsageChart(usageChart, currentImport, isCurrentChartRun, chartScope).catch(error => {
+    renderCharts(comparison);
+  }
+}
+
+function renderCharts(comparison: RateComparison): void {
+  if (!currentImport) return;
+  const chartRun = chartRenderGeneration + 1;
+  chartRenderGeneration = chartRun;
+  const isCurrentChartRun = () => chartRenderGeneration === chartRun;
+  const chartScope = `run_${chartRun}`;
+  const renderLayoutWidthKey = currentChartLayoutWidthKey();
+  chartLayoutWidthKey = renderLayoutWidthKey;
+  const usageChart = document.querySelector<HTMLElement>("#usage-chart");
+  if (usageChart) {
+    renderUsageChart(usageChart, currentImport, isCurrentChartRun, chartScope)
+      .then(handle => {
         if (!isCurrentChartRun()) return;
+        usageChartHandle = handle;
+        settleChartLayoutAfterRender(handle, renderLayoutWidthKey);
+      })
+      .catch(error => {
+        if (!isCurrentChartRun()) return;
+        usageChartHandle = null;
         usageChart.textContent = error instanceof Error ? error.message : String(error);
       });
-    }
-    const slots = {
-      monthlyBills: requiredSlot("#monthly-bills-chart"),
-      annualBills: requiredSlot("#annual-bills-chart"),
-      monthlyPeak: requiredSlot("#monthly-peak-chart"),
-      annualPeak: requiredSlot("#annual-peak-chart"),
-      monthlyProfile: requiredSlot("#monthly-profile-chart")
-    };
-    renderSummaryCharts(comparison, slots, currentImport, chartScope, isCurrentChartRun).catch(error => {
+  }
+  const slots = {
+    monthlyBills: requiredSlot("#monthly-bills-chart"),
+    annualBills: requiredSlot("#annual-bills-chart"),
+    monthlyPeak: requiredSlot("#monthly-peak-chart"),
+    annualPeak: requiredSlot("#annual-peak-chart"),
+    monthlyProfile: requiredSlot("#monthly-profile-chart")
+  };
+  renderSummaryCharts(comparison, slots, currentImport, chartScope, isCurrentChartRun)
+    .then(handle => {
       if (!isCurrentChartRun()) return;
+      summaryChartsHandle = handle;
+      settleChartLayoutAfterRender(handle, renderLayoutWidthKey);
+    })
+    .catch(error => {
+      if (!isCurrentChartRun()) return;
+      summaryChartsHandle = null;
       for (const slot of Object.values(slots)) {
         slot.textContent = error instanceof Error ? error.message : String(error);
       }
     });
-  }
 }
 
 function renderScenarioOnly(): void {
