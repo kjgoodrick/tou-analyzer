@@ -16,26 +16,47 @@ function openDb(): Promise<IDBDatabase> {
   });
 }
 
-export async function saveCurrentImport(result: ImportResult): Promise<void> {
+async function withStore<T>(
+  mode: IDBTransactionMode,
+  operation: (store: IDBObjectStore) => Promise<T>
+): Promise<T> {
   const db = await openDb();
-  await new Promise<void>((resolve, reject) => {
-    const transaction = db.transaction(STORE_NAME, "readwrite");
-    transaction.objectStore(STORE_NAME).put(result, CURRENT_KEY);
+  try {
+    const transaction = db.transaction(STORE_NAME, mode);
+    const completion = transactionDone(transaction);
+    const result = await operation(transaction.objectStore(STORE_NAME));
+    await completion;
+    return result;
+  } finally {
+    db.close();
+  }
+}
+
+function requestResult<T>(request: IDBRequest<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+function transactionDone(transaction: IDBTransaction): Promise<void> {
+  return new Promise((resolve, reject) => {
     transaction.oncomplete = () => resolve();
     transaction.onerror = () => reject(transaction.error);
+    transaction.onabort = () => reject(transaction.error);
   });
-  db.close();
+}
+
+export async function saveCurrentImport(result: ImportResult): Promise<void> {
+  await withStore("readwrite", async store => {
+    await requestResult(store.put(result, CURRENT_KEY));
+  });
 }
 
 export async function loadCurrentImport(): Promise<ImportResult | null> {
-  const db = await openDb();
-  const result = await new Promise<ImportResult | null>((resolve, reject) => {
-    const transaction = db.transaction(STORE_NAME, "readonly");
-    const request = transaction.objectStore(STORE_NAME).get(CURRENT_KEY);
-    request.onsuccess = () => resolve((request.result as ImportResult | undefined) ?? null);
-    request.onerror = () => reject(request.error);
+  const result = await withStore("readonly", async store => {
+    return (await requestResult(store.get(CURRENT_KEY)) as ImportResult | undefined) ?? null;
   });
-  db.close();
   if (result && result.sourceKind !== "csv" && result.sourceKind !== "parquet" && result.sourceKind !== "sample") {
     return null;
   }
@@ -52,12 +73,7 @@ export async function loadCurrentImport(): Promise<ImportResult | null> {
 }
 
 export async function clearCurrentImport(): Promise<void> {
-  const db = await openDb();
-  await new Promise<void>((resolve, reject) => {
-    const transaction = db.transaction(STORE_NAME, "readwrite");
-    transaction.objectStore(STORE_NAME).delete(CURRENT_KEY);
-    transaction.oncomplete = () => resolve();
-    transaction.onerror = () => reject(transaction.error);
+  await withStore("readwrite", async store => {
+    await requestResult(store.delete(CURRENT_KEY));
   });
-  db.close();
 }

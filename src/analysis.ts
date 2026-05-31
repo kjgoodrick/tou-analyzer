@@ -23,9 +23,108 @@ interface MutableMonthlyBucket extends MonthlyUsageAggregate {
   dates: Set<string>;
 }
 
+type MonthlySummary = RateComparison["monthly"];
+
 function daysInMonth(month: string): number {
   const [year, monthNumber] = month.split("-").map(Number);
   return new Date(year, monthNumber, 0).getDate();
+}
+
+function percentToFraction(value: number): number {
+  return Math.max(0, Math.min(100, value)) / 100;
+}
+
+function evAnnualKwh(inputs: ScenarioInputs): number {
+  return inputs.evMilesPerKwh > 0 ? (inputs.evAnnualMiles * inputs.evCount) / inputs.evMilesPerKwh : 0;
+}
+
+function evMonthlyKwh(inputs: ScenarioInputs): number {
+  return evAnnualKwh(inputs) / 12;
+}
+
+function evMonthlySplit(inputs: ScenarioInputs): { monthlyKwh: number; onPeakKwh: number; offPeakKwh: number } {
+  const monthlyKwh = evMonthlyKwh(inputs);
+  const offPeakShare = Math.max(0, Math.min(1, inputs.evOffPeakShare));
+  const offPeakKwh = monthlyKwh * offPeakShare;
+  return {
+    monthlyKwh,
+    onPeakKwh: monthlyKwh - offPeakKwh,
+    offPeakKwh
+  };
+}
+
+function dateInMonth(month: string, day: number): string {
+  return `${month}-${String(day).padStart(2, "0")}`;
+}
+
+function firstOnPeakScenarioDate(month: string): string {
+  // Synthetic EV rows need a real on-peak weekday so row-based scenarios stay
+  // aligned with monthly aggregate scenarios even when the 15th is a weekend.
+  const dayCount = daysInMonth(month);
+  for (let day = Math.min(15, dayCount); day <= dayCount; day += 1) {
+    const date = dateInMonth(month, day);
+    if (isSchedule1TouOnPeak(`${date}T19:00:00`)) return date;
+  }
+  for (let day = Math.min(14, dayCount); day >= 1; day -= 1) {
+    const date = dateInMonth(month, day);
+    if (isSchedule1TouOnPeak(`${date}T19:00:00`)) return date;
+  }
+  return dateInMonth(month, Math.min(15, dayCount));
+}
+
+function estimateEvAnnualEnergyCosts(monthly: MonthlySummary, inputs: ScenarioInputs): {
+  evAnnualKwh: number;
+  evMonthlyKwh: number;
+  evStandardAnnualCost: number;
+  evTouAnnualCost: number;
+  evTouSavings: number;
+} {
+  const annualKwh = evAnnualKwh(inputs);
+  const { monthlyKwh, onPeakKwh, offPeakKwh } = evMonthlySplit(inputs);
+  if (!monthly.length || monthlyKwh <= 0) {
+    return {
+      evAnnualKwh: annualKwh,
+      evMonthlyKwh: monthlyKwh,
+      evStandardAnnualCost: 0,
+      evTouAnnualCost: 0,
+      evTouSavings: 0
+    };
+  }
+
+  const loadedMonthCosts = monthly.map(month => ({
+    standard: effectiveStandardAdditionalRate(month.month) * monthlyKwh,
+    tou:
+      effectiveTouEnergyRate(month.month, "onPeak") * onPeakKwh +
+      effectiveTouEnergyRate(month.month, "offPeak") * offPeakKwh
+  }));
+
+  const standardAnnualCost = money(
+    (loadedMonthCosts.reduce((sum, month) => sum + month.standard, 0) / loadedMonthCosts.length) * 12
+  );
+  const touAnnualCost = money(
+    (loadedMonthCosts.reduce((sum, month) => sum + month.tou, 0) / loadedMonthCosts.length) * 12
+  );
+
+  return {
+    evAnnualKwh: annualKwh,
+    evMonthlyKwh: monthlyKwh,
+    evStandardAnnualCost: standardAnnualCost,
+    evTouAnnualCost: touAnnualCost,
+    evTouSavings: money(standardAnnualCost - touAnnualCost)
+  };
+}
+
+function scenarioResult(
+  baseComparison: RateComparison,
+  shiftedComparison: RateComparison,
+  shiftFraction: number,
+  inputs: ScenarioInputs
+): ScenarioResult {
+  return {
+    shiftedComparison,
+    shiftedKwh: Math.max(0, baseComparison.overall.onPeakKwh * shiftFraction),
+    ...estimateEvAnnualEnergyCosts(baseComparison.monthly, inputs)
+  };
 }
 
 function recommendationForSavingsPercent(value: number): Recommendation {
@@ -213,7 +312,7 @@ export function compareRates(
 }
 
 export function applyOnPeakShift(rows: UsageInterval[], shiftOnPeakPercent: number): UsageInterval[] {
-  const shift = Math.max(0, Math.min(100, shiftOnPeakPercent)) / 100;
+  const shift = percentToFraction(shiftOnPeakPercent);
   if (shift === 0) return rows;
 
   const monthlyShift = new Map<string, number>();
@@ -239,23 +338,21 @@ export function applyOnPeakShift(rows: UsageInterval[], shiftOnPeakPercent: numb
 }
 
 function evRows(rows: UsageInterval[], inputs: ScenarioInputs): UsageInterval[] {
-  const annualKwh = inputs.evMilesPerKwh > 0 ? (inputs.evAnnualMiles * inputs.evCount) / inputs.evMilesPerKwh : 0;
-  if (annualKwh <= 0) return rows;
+  const { monthlyKwh, onPeakKwh, offPeakKwh } = evMonthlySplit(inputs);
+  if (monthlyKwh <= 0) return rows;
 
   const months = [...new Set(rows.map(row => monthFromTimestamp(row.timestampLocal)))].sort();
-  const monthlyKwh = annualKwh / 12;
   const additions: UsageInterval[] = [];
 
   for (const month of months) {
-    const [year, monthNumber] = month.split("-").map(Number);
-    const offPeakKwh = monthlyKwh * inputs.evOffPeakShare;
-    const onPeakKwh = monthlyKwh - offPeakKwh;
+    const offPeakDate = dateInMonth(month, Math.min(15, daysInMonth(month)));
+    const onPeakDate = firstOnPeakScenarioDate(month);
     additions.push(
       {
         id: `ev-${month}-off`,
-        timestampLocal: `${year}-${String(monthNumber).padStart(2, "0")}-15T23:00:00`,
+        timestampLocal: `${offPeakDate}T23:00:00`,
         intervalIndex: 1,
-        readDate: `${year}-${String(monthNumber).padStart(2, "0")}-15`,
+        readDate: offPeakDate,
         readTime: "23:00",
         readTimeOccurrence: 1,
         usageKwh: offPeakKwh,
@@ -263,9 +360,9 @@ function evRows(rows: UsageInterval[], inputs: ScenarioInputs): UsageInterval[] 
       },
       {
         id: `ev-${month}-on`,
-        timestampLocal: `${year}-${String(monthNumber).padStart(2, "0")}-15T19:00:00`,
+        timestampLocal: `${onPeakDate}T19:00:00`,
         intervalIndex: 2,
-        readDate: `${year}-${String(monthNumber).padStart(2, "0")}-15`,
+        readDate: onPeakDate,
         readTime: "19:00",
         readTimeOccurrence: 1,
         usageKwh: onPeakKwh,
@@ -282,35 +379,11 @@ export function runScenario(
   inputs: ScenarioInputs,
   assumptions: BillingAssumptions = DEFAULT_BILLING_ASSUMPTIONS
 ): ScenarioResult {
+  const shift = percentToFraction(inputs.shiftOnPeakPercent);
   const shiftedRows = applyOnPeakShift(rows, inputs.shiftOnPeakPercent);
   const shiftedComparison = compareRates(evRows(shiftedRows, inputs), assumptions);
   const baseComparison = compareRates(rows, assumptions);
-  const shiftedKwh = Math.max(0, baseComparison.overall.onPeakKwh * (inputs.shiftOnPeakPercent / 100));
-  const evAnnualKwh = inputs.evMilesPerKwh > 0 ? (inputs.evAnnualMiles * inputs.evCount) / inputs.evMilesPerKwh : 0;
-  const evMonthlyKwh = evAnnualKwh / 12;
-
-  const weightedStandardAnnualCost = baseComparison.monthly.reduce((sum, month) => {
-    return sum + effectiveStandardAdditionalRate(month.month) * evMonthlyKwh;
-  }, 0);
-  const weightedTouAnnualCost = baseComparison.monthly.reduce((sum, month) => {
-    const onPeak = evMonthlyKwh * (1 - inputs.evOffPeakShare);
-    const offPeak = evMonthlyKwh * inputs.evOffPeakShare;
-    return (
-      sum +
-      effectiveTouEnergyRate(month.month, "onPeak") * onPeak +
-      effectiveTouEnergyRate(month.month, "offPeak") * offPeak
-    );
-  }, 0);
-
-  return {
-    shiftedComparison,
-    shiftedKwh,
-    evMonthlyKwh,
-    evAnnualKwh,
-    evStandardAnnualCost: money(weightedStandardAnnualCost),
-    evTouAnnualCost: money(weightedTouAnnualCost),
-    evTouSavings: money(weightedStandardAnnualCost - weightedTouAnnualCost)
-  };
+  return scenarioResult(baseComparison, shiftedComparison, shift, inputs);
 }
 
 export function runMonthlyScenario(
@@ -319,7 +392,7 @@ export function runMonthlyScenario(
   inputs: ScenarioInputs,
   assumptions: BillingAssumptions = DEFAULT_BILLING_ASSUMPTIONS
 ): ScenarioResult {
-  const shift = Math.max(0, Math.min(100, inputs.shiftOnPeakPercent)) / 100;
+  const shift = percentToFraction(inputs.shiftOnPeakPercent);
   const shifted = buckets.map(bucket => {
     const shiftedKwh = bucket.onPeakKwh * shift;
     return {
@@ -329,14 +402,11 @@ export function runMonthlyScenario(
     };
   });
 
-  const evAnnualKwh = inputs.evMilesPerKwh > 0 ? (inputs.evAnnualMiles * inputs.evCount) / inputs.evMilesPerKwh : 0;
-  const evMonthlyKwh = evAnnualKwh / 12;
+  const { monthlyKwh, onPeakKwh, offPeakKwh } = evMonthlySplit(inputs);
   const withEv = shifted.map(bucket => {
-    const offPeakKwh = evMonthlyKwh * inputs.evOffPeakShare;
-    const onPeakKwh = evMonthlyKwh - offPeakKwh;
     return {
       ...bucket,
-      totalKwh: bucket.totalKwh + evMonthlyKwh,
+      totalKwh: bucket.totalKwh + monthlyKwh,
       onPeakKwh: bucket.onPeakKwh + onPeakKwh,
       offPeakKwh: bucket.offPeakKwh + offPeakKwh
     };
@@ -344,24 +414,5 @@ export function runMonthlyScenario(
 
   const shiftedComparison = compareMonthlyUsage(withEv, summary, assumptions);
   const baseComparison = compareMonthlyUsage(buckets, summary, assumptions);
-  const shiftedKwh = Math.max(0, baseComparison.overall.onPeakKwh * shift);
-
-  const weightedStandardAnnualCost = baseComparison.monthly.reduce((sum, month) => {
-    return sum + effectiveStandardAdditionalRate(month.month) * evMonthlyKwh;
-  }, 0);
-  const weightedTouAnnualCost = baseComparison.monthly.reduce((sum, month) => {
-    const onPeak = evMonthlyKwh * (1 - inputs.evOffPeakShare);
-    const offPeak = evMonthlyKwh * inputs.evOffPeakShare;
-    return sum + effectiveTouEnergyRate(month.month, "onPeak") * onPeak + effectiveTouEnergyRate(month.month, "offPeak") * offPeak;
-  }, 0);
-
-  return {
-    shiftedComparison,
-    shiftedKwh,
-    evMonthlyKwh,
-    evAnnualKwh,
-    evStandardAnnualCost: money(weightedStandardAnnualCost),
-    evTouAnnualCost: money(weightedTouAnnualCost),
-    evTouSavings: money(weightedStandardAnnualCost - weightedTouAnnualCost)
-  };
+  return scenarioResult(baseComparison, shiftedComparison, shift, inputs);
 }

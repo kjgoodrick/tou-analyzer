@@ -3,6 +3,7 @@ import { formatNumber } from "./format";
 import { TABLE_USAGE } from "./data";
 import { ensureUsageTable, loadObjectsTable, queryJson, execSql } from "./mosaicData";
 import { ImportResult, RateComparison } from "./types";
+import { ANALYZER_UTILITY_TIME_ZONE } from "./utilityConfig";
 
 const TABLE_MONTHLY_BILLS = "monthly_bills";
 const TABLE_ANNUAL_BILLS = "annual_bills";
@@ -23,6 +24,7 @@ const USAGE_MARGIN_TOP = 32;
 const SUMMARY_MARGIN_TOP = 38;
 const HOVER_LABEL_ESTIMATED_WIDTH = 260;
 const HOVER_LABEL_INSIDE_ESTIMATED_WIDTH = 190;
+const TOUCH_DOMAIN_SYNC_MS = 80;
 const SERIES_COLORS = {
   standard: "#4e79a7",
   tou: "#c9933a",
@@ -98,12 +100,12 @@ function containsDomain(container: number[], candidate: number[]): boolean {
   return candidate[0] >= container[0] - tolerance && candidate[1] <= container[1] + tolerance;
 }
 
-function setPlotDomain(plotElement: HTMLElement, domain: number[]): void {
+function setPlotDomain(plotElement: HTMLElement, domain: number[]): unknown {
   const plot = (plotElement as HTMLInputElement).value as unknown as {
     setAttribute?: (name: string, value: unknown) => boolean;
-    update?: () => void;
+    update?: () => unknown;
   };
-  if (plot?.setAttribute?.("xDomain", toDates(domain))) plot.update?.();
+  return plot?.setAttribute?.("xDomain", toDates(domain)) ? plot.update?.() : null;
 }
 
 function setPlotWidth(plotElement: HTMLElement, width: number): boolean {
@@ -159,6 +161,17 @@ function source(table: string, filterBy?: unknown) {
   return vg.from(table, { filterBy, optimize: false });
 }
 
+function utilityTimeTickFormat(value: unknown): string {
+  const date = value instanceof Date ? value : new Date(String(value));
+  if (Number.isNaN(date.getTime())) return String(value);
+  return new Intl.DateTimeFormat("en-US", {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    timeZone: ANALYZER_UTILITY_TIME_ZONE
+  }).format(date);
+}
+
 function commonOptions(width: number, height: number) {
   return [
     vg.style("background: var(--bg); color: var(--text); font-family: var(--font-sans);"),
@@ -169,6 +182,7 @@ function commonOptions(width: number, height: number) {
     vg.marginTop(USAGE_MARGIN_TOP),
     vg.marginBottom(28),
     vg.xTickRotate(0),
+    vg.xTickFormat(utilityTimeTickFormat),
     vg.xLabel(null),
     vg.yLabel("kWh"),
     vg.yLabelArrow(true),
@@ -179,6 +193,10 @@ function commonOptions(width: number, height: number) {
 
 function chartWidth(container: HTMLElement): number {
   return Math.max(420, Math.floor(container.getBoundingClientRect().width || 760));
+}
+
+function hasCoarsePointer(): boolean {
+  return typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches;
 }
 
 interface LinkedState {
@@ -206,17 +224,22 @@ function resizeUsagePlots(state: LinkedState): void {
 }
 
 function attachLinkedInteractions(state: LinkedState): ChartResizeHandle {
-  const syncDomains = () => {
+  const coarsePointer = hasCoarsePointer();
+  let pendingTouchSync: Promise<void> | null = null;
+
+  const applyDomains = () => {
     const overview = asDomain(state.overviewRange.value) || state.fullDomain;
     const detail = asDomain(state.detailRange.value);
     if (detail && !containsDomain(overview, detail)) {
       state.detailRange.reset();
       return;
     }
-    setPlotDomain(state.bottom, state.fullDomain);
-    setPlotDomain(state.middle, overview);
+    const updates = [
+      setPlotDomain(state.bottom, state.fullDomain),
+      setPlotDomain(state.middle, overview)
+    ];
     const topDomain = detail ? intersectDomains(overview, detail) : overview;
-    setPlotDomain(state.top, topDomain);
+    updates.push(setPlotDomain(state.top, topDomain));
     if (state.hoverLabelCutoff && state.labelFlipShare != null) {
       const cutoff = topDomain[1] - (topDomain[1] - topDomain[0]) * state.labelFlipShare;
       state.hoverLabelCutoff.update(new Date(cutoff));
@@ -224,6 +247,25 @@ function attachLinkedInteractions(state: LinkedState): ChartResizeHandle {
     if (state.hoverInsideIntervalMs && state.labelInsideShare != null) {
       state.hoverInsideIntervalMs.update((topDomain[1] - topDomain[0]) * state.labelInsideShare);
     }
+    const pending = updates.filter((update): update is PromiseLike<unknown> => {
+      return Boolean(update && typeof (update as PromiseLike<unknown>).then === "function");
+    });
+    return pending.length ? Promise.allSettled(pending) : undefined;
+  };
+
+  const syncDomains = () => {
+    if (!coarsePointer) return applyDomains();
+    if (!pendingTouchSync) {
+      pendingTouchSync = new Promise(resolve => {
+        window.setTimeout(() => {
+          void Promise.resolve(applyDomains()).finally(() => {
+            pendingTouchSync = null;
+            resolve();
+          });
+        }, TOUCH_DOMAIN_SYNC_MS);
+      });
+    }
+    return pendingTouchSync;
   };
 
   state.overviewRange.addEventListener("value", syncDomains);
@@ -333,11 +375,11 @@ function attachLinkedInteractions(state: LinkedState): ChartResizeHandle {
     );
   }
 
-  syncDomains();
+  void applyDomains();
   return {
     resize() {
       resizeUsagePlots(state);
-      syncDomains();
+      void applyDomains();
     }
   };
 }
@@ -453,7 +495,7 @@ export async function renderUsageChart(
     if (!isCurrent()) return null;
   }
   const [extent] = await queryJson<{ lo: string; hi: string }>(
-    `SELECT min(timestamp_local) AS lo, max(timestamp_end_local) AS hi FROM ${usageTable}`
+    `SELECT min(timestamp_instant) AS lo, max(timestamp_end_instant) AS hi FROM ${usageTable}`
   );
   if (!isCurrent()) return null;
   const width = chartWidth(container);
@@ -465,8 +507,8 @@ export async function renderUsageChart(
 CREATE OR REPLACE VIEW ${hoverTable} AS
 SELECT
   usage.*,
-  date_diff('millisecond', timestamp_local, timestamp_end_local) AS hover_interval_ms,
-  epoch_ms(CAST((epoch_ms(timestamp_local) + epoch_ms(timestamp_end_local)) / 2 AS BIGINT)) AS hover_mid_local,
+  date_diff('millisecond', timestamp_instant, timestamp_end_instant) AS hover_interval_ms,
+  epoch_ms(CAST((epoch_ms(timestamp_instant) + epoch_ms(timestamp_end_instant)) / 2 AS BIGINT)) AS hover_mid_instant,
   concat(
     ${sqlIntervalLabel("timestamp_local", "timestamp_end_local")},
     '\n',
@@ -474,43 +516,45 @@ SELECT
     ' kWh'
   ) AS hover_title
 FROM ${usageTable} AS usage
-ORDER BY timestamp_local, read_time_occurrence, interval_index
+ORDER BY timestamp_instant, interval_index
 `.trim());
   if (!isCurrent()) return null;
   const fullDomain = [asMillis(extent.lo), asMillis(extent.hi)];
   const overviewRange = vg.Selection.single();
   const detailRange = vg.Selection.single();
-  const focusRange = vg.Selection.intersect({ include: [overviewRange, detailRange] });
   const hoverPoint = vg.Selection.single({ empty: true });
   const hoverLabelCutoff = vg.Param.value(new Date(fullDomain[1]));
   const hoverInsideIntervalMs = vg.Param.value((fullDomain[1] - fullDomain[0]) * labelInsideShare);
 
   const top = vg.plot(
-    vg.areaY(source(hoverTable, focusRange), {
-      x: "timestamp_local",
+    vg.areaY(source(hoverTable, overviewRange), {
+      x: "timestamp_instant",
       y: "usage_kwh",
       curve: "step-after",
+      clip: true,
       fill: "var(--chart-line)",
       fillOpacity: 0.62,
       stroke: "var(--chart-line)",
       strokeWidth: 1
     }),
-    vg.lineY(source(hoverTable, focusRange), {
-      x: "hover_mid_local",
+    vg.lineY(source(hoverTable, overviewRange), {
+      x: "hover_mid_instant",
       y: "usage_kwh",
+      clip: true,
       strokeOpacity: 0,
       pointerEvents: "none"
     }),
     vg.nearestX({ as: hoverPoint, maxRadius: 10000 }),
     vg.rectX(source(hoverTable, hoverPoint), {
-      x1: "timestamp_local",
-      x2: "timestamp_end_local",
+      x1: "timestamp_instant",
+      x2: "timestamp_end_instant",
       fill: "rgba(201, 147, 58, 0.16)",
       stroke: "rgba(201, 147, 58, 0.7)",
-      strokeWidth: 1
+      strokeWidth: 1,
+      clip: true
     }),
     vg.text(source(hoverTable, hoverPoint), {
-      x: "timestamp_local",
+      x: "timestamp_instant",
       text: "hover_title",
       filter: vg.gte("hover_interval_ms", hoverInsideIntervalMs),
       dx: 8,
@@ -527,11 +571,11 @@ ORDER BY timestamp_local, read_time_occurrence, interval_index
       pointerEvents: "none"
     }),
     vg.text(source(hoverTable, hoverPoint), {
-      x: "timestamp_end_local",
+      x: "timestamp_end_instant",
       text: "hover_title",
       filter: vg.and(
         vg.lt("hover_interval_ms", hoverInsideIntervalMs),
-        vg.lte("timestamp_end_local", hoverLabelCutoff)
+        vg.lte("timestamp_end_instant", hoverLabelCutoff)
       ),
       dx: 8,
       dy: 7,
@@ -547,11 +591,11 @@ ORDER BY timestamp_local, read_time_occurrence, interval_index
       pointerEvents: "none"
     }),
     vg.text(source(hoverTable, hoverPoint), {
-      x: "timestamp_local",
+      x: "timestamp_instant",
       text: "hover_title",
       filter: vg.and(
         vg.lt("hover_interval_ms", hoverInsideIntervalMs),
-        vg.gt("timestamp_end_local", hoverLabelCutoff)
+        vg.gt("timestamp_end_instant", hoverLabelCutoff)
       ),
       dx: -8,
       dy: 7,
@@ -570,7 +614,7 @@ ORDER BY timestamp_local, read_time_occurrence, interval_index
   ) as HTMLElement;
   const middle = vg.plot(
     vg.areaY(source(usageTable, overviewRange), {
-      x: "timestamp_local",
+      x: "timestamp_instant",
       y: "usage_kwh",
       curve: "step-after",
       fill: "var(--chart-line)",
@@ -578,14 +622,14 @@ ORDER BY timestamp_local, read_time_occurrence, interval_index
     }),
     vg.intervalX({
       as: detailRange,
-      field: "timestamp_local",
+      field: "timestamp_instant",
       brush: { fill: "rgba(80, 125, 210, 0.22)", stroke: "rgba(80, 125, 210, 0.9)" }
     }),
     ...commonOptions(width, 120)
   ) as HTMLElement;
   const bottom = vg.plot(
     vg.areaY(source(usageTable), {
-      x: "timestamp_local",
+      x: "timestamp_instant",
       y: "usage_kwh",
       curve: "step-after",
       fill: "var(--chart-line)",
@@ -593,7 +637,7 @@ ORDER BY timestamp_local, read_time_occurrence, interval_index
     }),
     vg.intervalX({
       as: overviewRange,
-      field: "timestamp_local",
+      field: "timestamp_instant",
       brush: { fill: "rgba(80, 125, 210, 0.18)", stroke: "rgba(80, 125, 210, 0.9)" }
     }),
     ...commonOptions(width, 110)

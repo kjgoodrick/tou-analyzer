@@ -49,7 +49,7 @@ export async function requestCsvFromExtension(): Promise<ImportResult> {
   const response = await new Promise<BridgeResponse>((resolve, reject) => {
     sendMessage(
       EXTENSION_ID,
-      { type: "ENERGY_USAGE_EXPORT_FOR_TOU_ANALYZER", format: "usage-csv-v1" },
+      { type: "ENERGY_USAGE_EXPORT_FOR_TOU_ANALYZER", format: "usage-csv-v2" },
       value => {
         const error = runtime.lastError?.message;
         if (error) {
@@ -61,7 +61,7 @@ export async function requestCsvFromExtension(): Promise<ImportResult> {
     );
   });
 
-  if (!response.ok || response.format !== "usage-csv-v1" || response.file?.kind !== "csv" || !response.file.text) {
+  if (!response.ok || response.format !== "usage-csv-v2" || response.file?.kind !== "csv" || !response.file.text) {
     throw new Error(response.message || response.error || "The extension did not share a CSV usage file.");
   }
 

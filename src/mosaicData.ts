@@ -9,6 +9,7 @@ import {
 } from "./data";
 import { utahSchedule1Holidays } from "./holidays";
 import { ImportResult, MonthlyUsageAggregate, StoredUsageFile, UsageInterval, UsageSummary } from "./types";
+import { ANALYZER_UTILITY_TIME_ZONE } from "./utilityConfig";
 
 const RAW_USAGE_TABLE = "energy_usage_import_raw";
 const HOLIDAY_TABLE = "utah_schedule_1_holidays";
@@ -20,6 +21,17 @@ let connectorPromise: Promise<ReturnType<typeof vg.wasmConnector>> | null = null
 let warmUsageDatabasePromise: Promise<void> | null = null;
 
 export { TABLE_USAGE };
+
+interface ImportResultOptions {
+  importedAt: string;
+  sourceName: string;
+  sourceKind: ImportResult["sourceKind"];
+  negativeRowsClipped: number;
+  kwhClippedToZero: number;
+  monthlyUsage: MonthlyUsageAggregate[];
+  usageSummary: UsageSummary;
+  file?: StoredUsageFile;
+}
 
 export async function connector(): Promise<ReturnType<typeof vg.wasmConnector>> {
   if (!connectorPromise) {
@@ -160,19 +172,71 @@ async function loadRawFileTable(file: StoredUsageFile): Promise<string> {
 
 async function createNormalizedUsageTableFromFile(file: StoredUsageFile): Promise<{
   statsSql: string;
-  rowsSql: string;
   registeredFileName: string;
 }> {
   const registeredFileName = await loadRawFileTable(file);
   const columns = await tableColumns(RAW_USAGE_TABLE);
-  const { createTableSql, statsSql, rowsSql } = buildUsageNormalizationSql(
+  const { createTableSql, statsSql } = buildUsageNormalizationSql(
     RAW_USAGE_TABLE,
     TABLE_USAGE,
     columns,
     file.name
   );
   await execSql(createTableSql);
-  return { statsSql, rowsSql, registeredFileName };
+  return { statsSql, registeredFileName };
+}
+
+function numberFromStat(value: unknown): number {
+  const numeric = Number(value ?? 0);
+  return Number.isFinite(numeric) ? numeric : 0;
+}
+
+async function clippedUsageStats(statsSql: string): Promise<{
+  negativeRowsClipped: number;
+  kwhClippedToZero: number;
+}> {
+  const [stats] = await queryJson<{
+    negativeRowsClipped: number;
+    kwhClippedToZero: number;
+  }>(statsSql);
+
+  return {
+    negativeRowsClipped: numberFromStat(stats?.negativeRowsClipped),
+    kwhClippedToZero: numberFromStat(stats?.kwhClippedToZero)
+  };
+}
+
+function importResultFromUsageTable(options: ImportResultOptions): ImportResult {
+  const {
+    importedAt,
+    sourceName,
+    sourceKind,
+    negativeRowsClipped,
+    kwhClippedToZero,
+    monthlyUsage,
+    usageSummary,
+    file
+  } = options;
+
+  return {
+    rows: [],
+    importedAt,
+    sourceName,
+    sourceKind,
+    negativeRowsClipped,
+    kwhClippedToZero,
+    monthlyUsage,
+    usageSummary,
+    dataSource: {
+      tableName: TABLE_USAGE,
+      sourceName,
+      sourceKind,
+      importedAt,
+      rowCount: usageSummary.intervalCount,
+      loaded: true,
+      ...(file ? { file } : {})
+    }
+  };
 }
 
 function bytesToArrayBuffer(bytes: Uint8Array): ArrayBuffer {
@@ -315,8 +379,11 @@ async function loadCanonicalUsageView(file: StoredUsageFile): Promise<void> {
 CREATE VIEW ${sqlIdentifier(TABLE_USAGE)} AS
 SELECT
   CAST(id AS VARCHAR) AS id,
-  CAST(timestamp_local AS TIMESTAMP) AS timestamp_local,
-  CAST(timestamp_end_local AS TIMESTAMP) AS timestamp_end_local,
+  CAST(timestamp_local_text AS VARCHAR) AS timestamp_local_text,
+  CAST(timestamp_instant AS TIMESTAMPTZ) AS timestamp_instant,
+  timezone(${sqlString(ANALYZER_UTILITY_TIME_ZONE)}, CAST(timestamp_instant AS TIMESTAMPTZ)) AS timestamp_local,
+  CAST(timestamp_end_instant AS TIMESTAMPTZ) AS timestamp_end_instant,
+  timezone(${sqlString(ANALYZER_UTILITY_TIME_ZONE)}, CAST(timestamp_end_instant AS TIMESTAMPTZ)) AS timestamp_end_local,
   CAST(interval_index AS INTEGER) AS interval_index,
   CAST(read_date AS VARCHAR) AS read_date,
   CAST(read_time AS VARCHAR) AS read_time,
@@ -334,33 +401,20 @@ export async function importUsageFile(file: File): Promise<ImportResult> {
 
   await warmUsageDatabase();
   const storedFile = await storedUsageFileFromFile(file);
-  const { statsSql, rowsSql } = await createNormalizedUsageTableFromFile(storedFile);
+  const { statsSql } = await createNormalizedUsageTableFromFile(storedFile);
 
-  const [stats] = await queryJson<{
-    negativeRowsClipped: number;
-    kwhClippedToZero: number;
-  }>(statsSql);
+  const stats = await clippedUsageStats(statsSql);
   const { monthlyUsage, usageSummary } = await usageMetricsFromTable();
   const importedAt = new Date().toISOString();
-  const result: ImportResult = {
-    rows: [],
+  const result = importResultFromUsageTable({
     importedAt,
     sourceName: file.name,
     sourceKind: storedFile.kind,
-    negativeRowsClipped: Number(stats?.negativeRowsClipped ?? 0),
-    kwhClippedToZero: Number(stats?.kwhClippedToZero ?? 0),
+    ...stats,
     monthlyUsage,
     usageSummary,
-    dataSource: {
-      tableName: TABLE_USAGE,
-      sourceName: file.name,
-      sourceKind: storedFile.kind,
-      importedAt,
-      rowCount: usageSummary.intervalCount,
-      loaded: true,
-      file: storedFile
-    }
-  };
+    file: storedFile
+  });
   return result;
 }
 
@@ -377,35 +431,22 @@ export async function importExtensionUsageCsv(
     mimeType
   };
   const { statsSql, registeredFileName } = await createNormalizedUsageTableFromFile(csvFile);
-  const [stats] = await queryJson<{
-    negativeRowsClipped: number;
-    kwhClippedToZero: number;
-  }>(statsSql);
+  const stats = await clippedUsageStats(statsSql);
   const canonicalFile = await writeCanonicalParquet(sourceName);
   await dropRelation(RAW_USAGE_TABLE);
   await (await duckdb()).dropFile(registeredFileName).catch(() => undefined);
   await loadCanonicalUsageView(canonicalFile);
   const { monthlyUsage, usageSummary } = await usageMetricsFromTable();
   const importedAt = new Date().toISOString();
-  return {
-    rows: [],
+  return importResultFromUsageTable({
     importedAt,
     sourceName: canonicalFile.name,
     sourceKind: "parquet",
-    negativeRowsClipped: Number(stats?.negativeRowsClipped ?? 0),
-    kwhClippedToZero: Number(stats?.kwhClippedToZero ?? 0),
+    ...stats,
     monthlyUsage,
     usageSummary,
-    dataSource: {
-      tableName: TABLE_USAGE,
-      sourceName: canonicalFile.name,
-      sourceKind: "parquet",
-      importedAt,
-      rowCount: usageSummary.intervalCount,
-      loaded: true,
-      file: canonicalFile
-    }
-  };
+    file: canonicalFile
+  });
 }
 
 export async function importSampleUsageObjects(
@@ -415,17 +456,19 @@ export async function importSampleUsageObjects(
   const result = normalizeUsageRows(rawRows, sourceName, "sample");
   await loadUsageRowsTable(result.rows, sourceName);
   const { monthlyUsage, usageSummary } = await usageMetricsFromTable();
-  result.monthlyUsage = monthlyUsage;
-  result.usageSummary = usageSummary;
-  result.dataSource = {
-    tableName: TABLE_USAGE,
-    sourceName,
-    sourceKind: "sample",
-    importedAt: result.importedAt,
-    rowCount: usageSummary.intervalCount,
-    loaded: true
+  return {
+    ...result,
+    monthlyUsage,
+    usageSummary,
+    dataSource: {
+      tableName: TABLE_USAGE,
+      sourceName,
+      sourceKind: "sample",
+      importedAt: result.importedAt,
+      rowCount: usageSummary.intervalCount,
+      loaded: true
+    }
   };
-  return result;
 }
 
 export async function ensureUsageTable(result: ImportResult): Promise<void> {
@@ -461,12 +504,13 @@ export async function ensureUsageTable(result: ImportResult): Promise<void> {
 }
 
 export async function loadUsageRowsTable(rows: UsageInterval[], sourceName: string): Promise<void> {
-  const sorted = [...rows].sort((a, b) => a.timestampLocal.localeCompare(b.timestampLocal));
+  const sorted = [...rows].sort((a, b) => Date.parse(a.timestampLocal) - Date.parse(b.timestampLocal));
   const intervalMs = typicalIntervalMs(sorted);
   const data = sorted.map(row => ({
     id: row.id,
     timestamp_local_text: row.timestampLocal,
-    timestamp_end_local_text: addMillisToLocalTimestamp(row.timestampLocal, intervalMs),
+    timestamp_instant_text: row.timestampLocal,
+    timestamp_end_instant_text: addMillisToInstantTimestamp(row.timestampLocal, intervalMs),
     interval_index: row.intervalIndex,
     read_date: row.readDate,
     read_time: row.readTime,
@@ -477,8 +521,11 @@ export async function loadUsageRowsTable(rows: UsageInterval[], sourceName: stri
   await loadObjectsTable(TABLE_USAGE, data, {
     select: [
       "id",
-      "CAST(timestamp_local_text AS TIMESTAMP) AS timestamp_local",
-      "CAST(timestamp_end_local_text AS TIMESTAMP) AS timestamp_end_local",
+      "timestamp_local_text",
+      "CAST(timestamp_instant_text AS TIMESTAMPTZ) AS timestamp_instant",
+      `timezone(${sqlString(ANALYZER_UTILITY_TIME_ZONE)}, CAST(timestamp_instant_text AS TIMESTAMPTZ)) AS timestamp_local`,
+      "CAST(timestamp_end_instant_text AS TIMESTAMPTZ) AS timestamp_end_instant",
+      `timezone(${sqlString(ANALYZER_UTILITY_TIME_ZONE)}, CAST(timestamp_end_instant_text AS TIMESTAMPTZ)) AS timestamp_end_local`,
       "CAST(interval_index AS INTEGER) AS interval_index",
       "read_date",
       "read_time",
@@ -515,12 +562,8 @@ function typicalIntervalMs(rows: UsageInterval[]): number {
   return diffs[Math.floor(diffs.length / 2)];
 }
 
-function addMillisToLocalTimestamp(value: string, millis: number): string {
+function addMillisToInstantTimestamp(value: string, millis: number): string {
   const date = new Date(value);
   date.setTime(date.getTime() + millis);
-  return [
-    date.getFullYear(),
-    String(date.getMonth() + 1).padStart(2, "0"),
-    String(date.getDate()).padStart(2, "0")
-  ].join("-") + `T${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}:${String(date.getSeconds()).padStart(2, "0")}`;
+  return date.toISOString();
 }
