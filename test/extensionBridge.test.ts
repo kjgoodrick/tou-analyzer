@@ -37,6 +37,14 @@ describe("extension bridge deployment guard", () => {
     expect(bridge.extensionIdForDeployment()).toBe("liblcimhakjjibgieimhfiocbfaodoac");
   });
 
+  it("uses the published extension ID on the canonical www production origin", async () => {
+    vi.stubGlobal("window", { location: { origin: "https://www.offpeakadvisor.com" } });
+    const bridge = await loadBridge();
+
+    expect(bridge.bridgeConfigured()).toBe(true);
+    expect(bridge.extensionIdForDeployment()).toBe("liblcimhakjjibgieimhfiocbfaodoac");
+  });
+
   it("does not use the published extension ID on preview or local origins", async () => {
     vi.stubGlobal("window", { location: { origin: "https://preview.offpeakadvisor.workers.dev" } });
     const bridge = await loadBridge();

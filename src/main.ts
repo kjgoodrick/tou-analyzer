@@ -719,7 +719,7 @@ function render(): void {
   const extensionButton = document.querySelector<HTMLButtonElement>("#extension-import");
   if (extensionButton && !bridgeConfigured()) {
     extensionButton.disabled = true;
-    extensionButton.title = "Extension import is enabled on offpeakadvisor.com or when VITE_UTILITY_ENERGY_DOWNLOADER_EXTENSION_ID is set.";
+    extensionButton.title = "Extension import is enabled on the production site or when VITE_UTILITY_ENERGY_DOWNLOADER_EXTENSION_ID is set.";
   }
 
   const dashboard = document.querySelector<HTMLElement>("#dashboard");

@@ -2,7 +2,10 @@ import { importExtensionUsageCsv } from "./mosaicData";
 import { ImportResult } from "./types";
 
 export const PUBLISHED_EXTENSION_ID = "liblcimhakjjibgieimhfiocbfaodoac";
-const PRODUCTION_ORIGIN = "https://offpeakadvisor.com";
+const PRODUCTION_ORIGINS = new Set([
+  "https://offpeakadvisor.com",
+  "https://www.offpeakadvisor.com"
+]);
 const EXTENSION_ID_OVERRIDE = import.meta.env.VITE_UTILITY_ENERGY_DOWNLOADER_EXTENSION_ID?.trim();
 
 interface ChromeRuntime {
@@ -42,7 +45,7 @@ export function bridgeConfigured(): boolean {
 
 export function extensionIdForDeployment(): string {
   if (EXTENSION_ID_OVERRIDE) return EXTENSION_ID_OVERRIDE;
-  return browserOrigin() === PRODUCTION_ORIGIN ? PUBLISHED_EXTENSION_ID : "";
+  return PRODUCTION_ORIGINS.has(browserOrigin()) ? PUBLISHED_EXTENSION_ID : "";
 }
 
 export async function requestCsvFromExtension(): Promise<ImportResult> {
