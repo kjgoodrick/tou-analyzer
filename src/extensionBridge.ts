@@ -1,8 +1,9 @@
 import { importExtensionUsageCsv } from "./mosaicData";
 import { ImportResult } from "./types";
 
-const EXTENSION_ID_PLACEHOLDER = "__UTILITY_ENERGY_DOWNLOADER_EXTENSION_ID__";
-const EXTENSION_ID = import.meta.env.VITE_UTILITY_ENERGY_DOWNLOADER_EXTENSION_ID?.trim() || EXTENSION_ID_PLACEHOLDER;
+export const PUBLISHED_EXTENSION_ID = "liblcimhakjjibgieimhfiocbfaodoac";
+const PRODUCTION_ORIGIN = "https://offpeakadvisor.com";
+const EXTENSION_ID_OVERRIDE = import.meta.env.VITE_UTILITY_ENERGY_DOWNLOADER_EXTENSION_ID?.trim();
 
 interface ChromeRuntime {
   sendMessage?: (
@@ -36,19 +37,25 @@ interface BridgeResponse {
 }
 
 export function bridgeConfigured(): boolean {
-  return EXTENSION_ID !== EXTENSION_ID_PLACEHOLDER;
+  return extensionIdForDeployment() !== "";
+}
+
+export function extensionIdForDeployment(): string {
+  if (EXTENSION_ID_OVERRIDE) return EXTENSION_ID_OVERRIDE;
+  return browserOrigin() === PRODUCTION_ORIGIN ? PUBLISHED_EXTENSION_ID : "";
 }
 
 export async function requestCsvFromExtension(): Promise<ImportResult> {
   const runtime = window.chrome?.runtime;
   const sendMessage = runtime?.sendMessage;
-  if (!sendMessage || !bridgeConfigured()) {
+  const extensionId = extensionIdForDeployment();
+  if (!sendMessage || !extensionId) {
     throw new Error("The extension bridge is not configured for this deployment.");
   }
 
   const response = await new Promise<BridgeResponse>((resolve, reject) => {
     sendMessage(
-      EXTENSION_ID,
+      extensionId,
       { type: "ENERGY_USAGE_EXPORT_FOR_TOU_ANALYZER", format: "usage-csv-v2" },
       value => {
         const error = runtime.lastError?.message;
@@ -70,4 +77,8 @@ export async function requestCsvFromExtension(): Promise<ImportResult> {
     response.file.name || "energy-usage-extension.csv",
     response.file.mimeType || "text/csv"
   );
+}
+
+function browserOrigin(): string {
+  return typeof window === "undefined" ? "" : window.location.origin;
 }
