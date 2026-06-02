@@ -38,9 +38,11 @@ export interface UsageSummary {
 }
 
 export interface ImportResult {
+  id?: string;
   rows: UsageInterval[];
   importedAt: string;
   sourceName: string;
+  displayName?: string;
   sourceKind: "csv" | "parquet" | "sample";
   negativeRowsClipped: number;
   kwhClippedToZero: number;
@@ -52,6 +54,7 @@ export interface ImportResult {
 export interface UsageDataSource {
   tableName: string;
   sourceName: string;
+  displayName?: string;
   sourceKind: ImportResult["sourceKind"];
   importedAt: string;
   rowCount: number;
@@ -65,6 +68,17 @@ export interface StoredUsageFile {
   bytes: ArrayBuffer;
   mimeType?: string;
   canonical?: boolean;
+}
+
+export interface SavedImportSummary {
+  id: string;
+  displayName: string;
+  sourceName: string;
+  sourceKind: ImportResult["sourceKind"];
+  importedAt: string;
+  intervalCount: number;
+  loadedStart?: string;
+  loadedEnd?: string;
 }
 
 export interface TaxJurisdiction {

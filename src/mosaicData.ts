@@ -25,6 +25,7 @@ export { TABLE_USAGE };
 interface ImportResultOptions {
   importedAt: string;
   sourceName: string;
+  displayName?: string;
   sourceKind: ImportResult["sourceKind"];
   negativeRowsClipped: number;
   kwhClippedToZero: number;
@@ -127,13 +128,29 @@ function safeImportFileName(file: StoredUsageFile): string {
   return `${IMPORT_FILE_PREFIX}-${Date.now()}-${Math.random().toString(36).slice(2)}.${extension}`;
 }
 
-function safeCanonicalFileName(sourceName: string): string {
-  const base = sourceName
+function safeNameSegment(value: string): string {
+  return value
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 48) || "usage";
-  return `${CANONICAL_FILE_PREFIX}-${base}-${Date.now()}-${Math.random().toString(36).slice(2)}.parquet`;
+}
+
+function compactDate(value: string | undefined): string | null {
+  if (!value) return null;
+  const date = value.slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : null;
+}
+
+function safeCanonicalFileName(sourceName: string, usageSummary?: UsageSummary): string {
+  const base = sourceName
+    ? safeNameSegment(sourceName)
+    : "usage";
+  const start = compactDate(usageSummary?.loadedStart);
+  const end = compactDate(usageSummary?.loadedEnd);
+  const dateRange = start && end ? `${start}-to-${end}` : new Date().toISOString().slice(0, 10);
+  const importedAt = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "z");
+  return `${CANONICAL_FILE_PREFIX}-${base}-${dateRange}-${importedAt}.parquet`;
 }
 
 function importKind(file: File): StoredUsageFile["kind"] {
@@ -210,6 +227,7 @@ function importResultFromUsageTable(options: ImportResultOptions): ImportResult 
   const {
     importedAt,
     sourceName,
+    displayName,
     sourceKind,
     negativeRowsClipped,
     kwhClippedToZero,
@@ -222,6 +240,7 @@ function importResultFromUsageTable(options: ImportResultOptions): ImportResult 
     rows: [],
     importedAt,
     sourceName,
+    displayName,
     sourceKind,
     negativeRowsClipped,
     kwhClippedToZero,
@@ -230,6 +249,7 @@ function importResultFromUsageTable(options: ImportResultOptions): ImportResult 
     dataSource: {
       tableName: TABLE_USAGE,
       sourceName,
+      displayName,
       sourceKind,
       importedAt,
       rowCount: usageSummary.intervalCount,
@@ -357,8 +377,8 @@ FROM classified
   };
 }
 
-async function writeCanonicalParquet(sourceName: string): Promise<StoredUsageFile> {
-  const fileName = safeCanonicalFileName(sourceName);
+async function writeCanonicalParquet(sourceName: string, usageSummary?: UsageSummary): Promise<StoredUsageFile> {
+  const fileName = safeCanonicalFileName(sourceName, usageSummary);
   await execSql(`COPY ${sqlIdentifier(TABLE_USAGE)} TO ${sqlString(fileName)} (FORMAT PARQUET)`);
   const db = await duckdb();
   const bytes = await db.copyFileToBuffer(fileName);
@@ -394,26 +414,32 @@ FROM read_parquet(${sqlString(fileName)})
 `.trim());
 }
 
-export async function importUsageFile(file: File): Promise<ImportResult> {
+export async function importUsageFile(file: File, options: { displayName?: string } = {}): Promise<ImportResult> {
   if (!file.name.toLowerCase().endsWith(".csv") && !file.name.toLowerCase().endsWith(".parquet")) {
     throw new Error("Choose a CSV or Parquet usage file.");
   }
 
   await warmUsageDatabase();
   const storedFile = await storedUsageFileFromFile(file);
-  const { statsSql } = await createNormalizedUsageTableFromFile(storedFile);
+  const { statsSql, registeredFileName } = await createNormalizedUsageTableFromFile(storedFile);
 
   const stats = await clippedUsageStats(statsSql);
   const { monthlyUsage, usageSummary } = await usageMetricsFromTable();
+  const displayName = options.displayName?.trim() || file.name;
+  const canonicalFile = await writeCanonicalParquet(displayName, usageSummary);
+  await dropRelation(RAW_USAGE_TABLE);
+  await (await duckdb()).dropFile(registeredFileName).catch(() => undefined);
+  await loadCanonicalUsageView(canonicalFile);
   const importedAt = new Date().toISOString();
   const result = importResultFromUsageTable({
     importedAt,
     sourceName: file.name,
+    displayName,
     sourceKind: storedFile.kind,
     ...stats,
     monthlyUsage,
     usageSummary,
-    file: storedFile
+    file: canonicalFile
   });
   return result;
 }
@@ -421,7 +447,8 @@ export async function importUsageFile(file: File): Promise<ImportResult> {
 export async function importExtensionUsageCsv(
   text: string,
   sourceName: string,
-  mimeType = "text/csv"
+  mimeType = "text/csv",
+  options: { displayName?: string } = {}
 ): Promise<ImportResult> {
   const encoded = new TextEncoder().encode(text);
   const csvFile: StoredUsageFile = {
@@ -432,16 +459,18 @@ export async function importExtensionUsageCsv(
   };
   const { statsSql, registeredFileName } = await createNormalizedUsageTableFromFile(csvFile);
   const stats = await clippedUsageStats(statsSql);
-  const canonicalFile = await writeCanonicalParquet(sourceName);
+  const { monthlyUsage, usageSummary } = await usageMetricsFromTable();
+  const displayName = options.displayName?.trim() || "Utility Energy Downloader import";
+  const canonicalFile = await writeCanonicalParquet(displayName, usageSummary);
   await dropRelation(RAW_USAGE_TABLE);
   await (await duckdb()).dropFile(registeredFileName).catch(() => undefined);
   await loadCanonicalUsageView(canonicalFile);
-  const { monthlyUsage, usageSummary } = await usageMetricsFromTable();
   const importedAt = new Date().toISOString();
   return importResultFromUsageTable({
     importedAt,
-    sourceName: canonicalFile.name,
-    sourceKind: "parquet",
+    sourceName,
+    displayName,
+    sourceKind: "csv",
     ...stats,
     monthlyUsage,
     usageSummary,

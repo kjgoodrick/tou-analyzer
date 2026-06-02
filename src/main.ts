@@ -4,11 +4,20 @@ import "@fontsource/source-serif-4/latin-600.css";
 import "@fontsource/source-serif-4/latin-700.css";
 import "./styles.css";
 import { compareMonthlyUsage, compareRates, runMonthlyScenario, runScenario } from "./analysis";
-import { bridgeConfigured, requestCsvFromExtension } from "./extensionBridge";
+import { bridgeConfigured, ExtensionApprovalRequiredError, requestCsvFromExtension } from "./extensionBridge";
 import { formatDateRange, formatKwh, formatMoney, formatNumber, formatPercent, monthName } from "./format";
 import { importPublishedProfile, PUBLISHED_PROFILES } from "./publishedProfiles";
 import { DEFAULT_BILLING_ASSUMPTIONS, RIDER_DETAILS } from "./rates";
-import { clearCurrentImport, loadCurrentImport, saveCurrentImport } from "./storage";
+import {
+  clearCurrentImport,
+  deleteSavedImport,
+  loadCurrentImport,
+  loadSavedImport,
+  loadSavedImportSummaries,
+  renameSavedImport,
+  saveCurrentImport,
+  setCurrentImportId
+} from "./storage";
 import { renderSummaryCharts, renderUsageChart, type ChartResizeHandle } from "./charts";
 import { importUsageFile, warmUsageDatabase } from "./mosaicData";
 import {
@@ -16,6 +25,7 @@ import {
   CustomerClassId,
   ImportResult,
   RateComparison,
+  SavedImportSummary,
   ScenarioInputs,
   ScenarioResult
 } from "./types";
@@ -25,6 +35,7 @@ if (!app) throw new Error("Missing #app root");
 const appRoot = app;
 
 let currentImport: ImportResult | null = null;
+let savedImports: SavedImportSummary[] = [];
 let assumptions: BillingAssumptions = structuredClone(DEFAULT_BILLING_ASSUMPTIONS);
 let scenarioInputs: ScenarioInputs = {
   shiftOnPeakPercent: 20,
@@ -51,6 +62,8 @@ const CHART_WIDTH_SELECTORS = [
   "#annual-peak-chart",
   "#monthly-profile-chart"
 ] as const;
+const EXTENSION_APPROVAL_TIMEOUT_MS = 120_000;
+const EXTENSION_APPROVAL_POLL_MS = 1_500;
 
 type ThemeChoice = "light" | "dark" | "system";
 type ResolvedTheme = "light" | "dark";
@@ -144,16 +157,23 @@ function rootMarkup(): string {
           <p id="privacy-status" class="privacy-pill">All calculations run in this browser.</p>
         </div>
         <div class="import-grid">
-          <label class="file-drop">
-            <input id="file-input" type="file" accept=".csv,.parquet" />
-            <span class="file-title">CSV or Parquet</span>
+          <div class="file-drop">
+            <label>
+              <span class="file-title">CSV or Parquet</span>
+              <input id="file-input" type="file" accept=".csv,.parquet" />
+            </label>
+            <label class="import-name-field">
+              <span>Name</span>
+              <input id="import-display-name" type="text" autocomplete="off" placeholder="Optional" />
+            </label>
             <span class="file-note">CSV and Parquet interval files are supported.</span>
-          </label>
+          </div>
           <div class="import-actions">
             <button id="extension-import" type="button">Import from extension</button>
             <button id="sample-import" type="button">Load sample data</button>
-            <button id="clear-data" class="ghost" type="button">Clear saved data</button>
+            <button id="clear-data" class="ghost" type="button">Clear current data</button>
           </div>
+          ${savedImportsMarkup()}
           <div id="import-status" class="import-status"></div>
         </div>
       </section>
@@ -415,6 +435,43 @@ function rootMarkup(): string {
   `;
 }
 
+function savedImportsMarkup(): string {
+  if (!savedImports.length) return "";
+  const currentId = currentImport?.id ?? "";
+  const options = savedImports.map(summary => {
+    const selected = summary.id === currentId ? " selected" : "";
+    return `<option value="${escapeHtml(summary.id)}"${selected}>${escapeHtml(savedImportOptionLabel(summary))}</option>`;
+  }).join("");
+  return `
+    <div class="saved-imports">
+      <label>
+        <span>Saved data</span>
+        <select id="saved-import-select">${options}</select>
+      </label>
+      <div class="saved-import-actions">
+        <button id="load-saved-import" type="button">Load</button>
+        <button id="rename-saved-import" class="ghost" type="button">Rename</button>
+        <button id="delete-saved-import" class="ghost" type="button">Delete</button>
+      </div>
+    </div>
+  `;
+}
+
+function savedImportOptionLabel(summary: SavedImportSummary): string {
+  const range = summary.loadedStart && summary.loadedEnd
+    ? ` (${summary.loadedStart.slice(0, 10)} to ${summary.loadedEnd.slice(0, 10)})`
+    : "";
+  return `${summary.displayName}${range}`;
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
 function bindStaticEvents(): void {
   bindResizeRedraw();
   bindInfoTipDismissal();
@@ -433,14 +490,17 @@ function bindStaticEvents(): void {
     const input = event.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
     if (!file) return;
+    const displayNameInput = document.querySelector<HTMLInputElement>("#import-display-name");
+    const displayName = displayNameInput?.value.trim() || undefined;
     await runImport(async () => {
-      return importUsageFile(file);
+      return importUsageFile(file, { displayName });
     });
     input.value = "";
+    if (displayNameInput) displayNameInput.value = "";
   });
 
   document.querySelector<HTMLButtonElement>("#extension-import")?.addEventListener("click", () => {
-    runImport(requestCsvFromExtension);
+    runImport(requestCsvFromExtensionWithApprovalWait);
   });
 
   document.querySelector<HTMLButtonElement>("#sample-import")?.addEventListener("click", () => {
@@ -452,6 +512,69 @@ function bindStaticEvents(): void {
     currentImport = null;
     render();
   });
+
+  document.querySelector<HTMLButtonElement>("#load-saved-import")?.addEventListener("click", () => {
+    void loadSelectedSavedImport();
+  });
+  document.querySelector<HTMLSelectElement>("#saved-import-select")?.addEventListener("change", () => {
+    void loadSelectedSavedImport();
+  });
+  document.querySelector<HTMLButtonElement>("#rename-saved-import")?.addEventListener("click", () => {
+    void renameSelectedSavedImport();
+  });
+  document.querySelector<HTMLButtonElement>("#delete-saved-import")?.addEventListener("click", () => {
+    void deleteSelectedSavedImport();
+  });
+}
+
+function selectedSavedImportId(): string | null {
+  return document.querySelector<HTMLSelectElement>("#saved-import-select")?.value || null;
+}
+
+async function loadSelectedSavedImport(): Promise<void> {
+  const id = selectedSavedImportId();
+  if (!id) return;
+  setImportStatus("Loading saved data...");
+  try {
+    const result = await loadSavedImport(id);
+    if (!result) throw new Error("Saved import was not found.");
+    await setCurrentImportId(id);
+    currentImport = result;
+    render();
+  } catch (error) {
+    setImportStatus(error instanceof Error ? error.message : String(error), true);
+  }
+}
+
+async function renameSelectedSavedImport(): Promise<void> {
+  const id = selectedSavedImportId();
+  if (!id) return;
+  const summary = savedImports.find(item => item.id === id);
+  const nextName = window.prompt("Name this saved data set", summary?.displayName || "");
+  if (nextName === null) return;
+  try {
+    const renamed = await renameSavedImport(id, nextName);
+    if (renamed && currentImport?.id === id) currentImport = renamed;
+    savedImports = await loadSavedImportSummaries();
+    render();
+  } catch (error) {
+    setImportStatus(error instanceof Error ? error.message : String(error), true);
+  }
+}
+
+async function deleteSelectedSavedImport(): Promise<void> {
+  const id = selectedSavedImportId();
+  if (!id) return;
+  const summary = savedImports.find(item => item.id === id);
+  if (!window.confirm(`Delete "${summary?.displayName || "this saved data set"}" from this browser?`)) return;
+  try {
+    await deleteSavedImport(id);
+    if (currentImport?.id === id) currentImport = null;
+    savedImports = await loadSavedImportSummaries();
+    render();
+  } catch (error) {
+    setImportStatus(error instanceof Error ? error.message : String(error), true);
+  }
 }
 
 function bindResizeRedraw(): void {
@@ -697,12 +820,37 @@ async function runImport(loader: () => Promise<ImportResult>): Promise<void> {
   try {
     const result = await loader();
     if (!importIntervalCount(result)) throw new Error("No valid usage rows were found.");
-    currentImport = result;
-    await saveCurrentImport(result);
+    currentImport = await saveCurrentImport(result);
+    savedImports = await loadSavedImportSummaries();
     render();
   } catch (error) {
     setImportStatus(error instanceof Error ? error.message : String(error), true);
   }
+}
+
+async function requestCsvFromExtensionWithApprovalWait(): Promise<ImportResult> {
+  const startedAt = Date.now();
+  let approvalMessageShown = false;
+  for (;;) {
+    try {
+      return await requestCsvFromExtension();
+    } catch (error) {
+      if (!(error instanceof ExtensionApprovalRequiredError)) throw error;
+      if (!approvalMessageShown) {
+        const rowCount = error.rowCount ? ` ${formatNumber(error.rowCount)} saved intervals are ready to share.` : "";
+        setImportStatus(`Approve sharing in the Utility Energy Downloader extension.${rowCount} This page will import automatically after approval.`);
+        approvalMessageShown = true;
+      }
+      if (Date.now() - startedAt > EXTENSION_APPROVAL_TIMEOUT_MS) {
+        throw new Error("Approval timed out. Click Import from extension again when you are ready to approve sharing.");
+      }
+      await delay(EXTENSION_APPROVAL_POLL_MS);
+    }
+  }
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise(resolve => window.setTimeout(resolve, ms));
 }
 
 function setImportStatus(message: string, isError = false): void {
@@ -809,6 +957,7 @@ function importIntervalCount(result: ImportResult): number {
 }
 
 function importSourceLabel(result: ImportResult): string {
+  if (result.displayName?.trim()) return result.displayName.trim();
   const publishedProfile = PUBLISHED_PROFILES.find(profile => {
     return [
       result.sourceName,
@@ -1099,7 +1248,14 @@ function billCells(schedule: string, bill: RateComparison["monthly"][number]["st
 async function init(): Promise<void> {
   setTheme(selectedTheme());
   warmUsageDatabase().catch(() => undefined);
-  currentImport = await loadCurrentImport().catch(() => null);
+  [currentImport, savedImports] = await Promise.all([
+    loadCurrentImport().catch(() => null),
+    loadSavedImportSummaries().catch(() => [])
+  ]);
+  if (currentImport && !savedImports.length) {
+    currentImport = await saveCurrentImport(currentImport).catch(() => currentImport);
+    savedImports = await loadSavedImportSummaries().catch(() => []);
+  }
   render();
 }
 

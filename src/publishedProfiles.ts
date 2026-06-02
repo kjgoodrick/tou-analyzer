@@ -23,5 +23,7 @@ export async function importPublishedProfile(profile: PublishedProfile): Promise
     throw new Error(`Could not load ${profile.label}.`);
   }
   const blob = await response.blob();
-  return importUsageFile(new File([blob], profile.fileName, { type: "application/vnd.apache.parquet" }));
+  return importUsageFile(new File([blob], profile.fileName, { type: "application/vnd.apache.parquet" }), {
+    displayName: profile.label
+  });
 }

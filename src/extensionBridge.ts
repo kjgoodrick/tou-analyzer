@@ -29,6 +29,7 @@ interface BridgeResponse {
   ok?: boolean;
   format?: string;
   status?: string;
+  rowCount?: number;
   file?: {
     name?: string;
     kind?: string;
@@ -37,6 +38,16 @@ interface BridgeResponse {
   };
   message?: string;
   error?: string;
+}
+
+export class ExtensionApprovalRequiredError extends Error {
+  rowCount: number;
+
+  constructor(message: string, rowCount = 0) {
+    super(message);
+    this.name = "ExtensionApprovalRequiredError";
+    this.rowCount = rowCount;
+  }
 }
 
 export function bridgeConfigured(): boolean {
@@ -70,6 +81,13 @@ export async function requestCsvFromExtension(): Promise<ImportResult> {
       }
     );
   });
+
+  if (!response.ok && response.status === "approval_required") {
+    throw new ExtensionApprovalRequiredError(
+      response.message || "Approve sharing in the Utility Energy Downloader extension.",
+      Number(response.rowCount || 0)
+    );
+  }
 
   if (!response.ok || response.format !== "usage-csv-v2" || response.file?.kind !== "csv" || !response.file.text) {
     throw new Error(response.message || response.error || "The extension did not share a CSV usage file.");
