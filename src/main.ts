@@ -4,7 +4,12 @@ import "@fontsource/source-serif-4/latin-600.css";
 import "@fontsource/source-serif-4/latin-700.css";
 import "./styles.css";
 import { compareMonthlyUsage, compareRates, runMonthlyScenario, runScenario } from "./analysis";
-import { bridgeConfigured, ExtensionApprovalRequiredError, requestCsvFromExtension } from "./extensionBridge";
+import {
+  bridgeConfigured,
+  createExtensionImportRequestId,
+  ExtensionApprovalRequiredError,
+  requestCsvFromExtension
+} from "./extensionBridge";
 import { formatDateRange, formatKwh, formatMoney, formatNumber, formatPercent, monthName } from "./format";
 import { importPublishedProfile, PUBLISHED_PROFILES } from "./publishedProfiles";
 import { DEFAULT_BILLING_ASSUMPTIONS, RIDER_DETAILS } from "./rates";
@@ -830,10 +835,11 @@ async function runImport(loader: () => Promise<ImportResult>): Promise<void> {
 
 async function requestCsvFromExtensionWithApprovalWait(): Promise<ImportResult> {
   const startedAt = Date.now();
+  const requestId = createExtensionImportRequestId();
   let approvalMessageShown = false;
   for (;;) {
     try {
-      return await requestCsvFromExtension();
+      return await requestCsvFromExtension(requestId);
     } catch (error) {
       if (!(error instanceof ExtensionApprovalRequiredError)) throw error;
       if (!approvalMessageShown) {

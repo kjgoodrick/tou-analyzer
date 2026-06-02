@@ -199,6 +199,7 @@ async function createNormalizedUsageTableFromFile(file: StoredUsageFile): Promis
     columns,
     file.name
   );
+  await dropRelation(TABLE_USAGE);
   await execSql(createTableSql);
   return { statsSql, registeredFileName };
 }
@@ -547,6 +548,7 @@ export async function loadUsageRowsTable(rows: UsageInterval[], sourceName: stri
     usage_kwh: row.usageKwh,
     source: row.source ?? sourceName
   }));
+  await dropRelation(TABLE_USAGE);
   await loadObjectsTable(TABLE_USAGE, data, {
     select: [
       "id",

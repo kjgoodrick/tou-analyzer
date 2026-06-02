@@ -59,7 +59,11 @@ export function extensionIdForDeployment(): string {
   return PRODUCTION_ORIGINS.has(browserOrigin()) ? PUBLISHED_EXTENSION_ID : "";
 }
 
-export async function requestCsvFromExtension(): Promise<ImportResult> {
+export function createExtensionImportRequestId(): string {
+  return window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+export async function requestCsvFromExtension(requestId = createExtensionImportRequestId()): Promise<ImportResult> {
   const runtime = window.chrome?.runtime;
   const sendMessage = runtime?.sendMessage;
   const extensionId = extensionIdForDeployment();
@@ -70,7 +74,7 @@ export async function requestCsvFromExtension(): Promise<ImportResult> {
   const response = await new Promise<BridgeResponse>((resolve, reject) => {
     sendMessage(
       extensionId,
-      { type: "ENERGY_USAGE_EXPORT_FOR_TOU_ANALYZER", format: "usage-csv-v2" },
+      { type: "ENERGY_USAGE_EXPORT_FOR_TOU_ANALYZER", format: "usage-csv-v2", requestId },
       value => {
         const error = runtime.lastError?.message;
         if (error) {
