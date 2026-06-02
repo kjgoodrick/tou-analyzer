@@ -71,7 +71,7 @@ test("has accessible names and keyboard focus for core controls", async ({ page 
   await expect(page.getByRole("button", { name: /theme/i })).toBeVisible();
   await expect(page.getByRole("button", { name: "Import from extension" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Load sample data" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Clear saved data" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Clear current data" })).toBeVisible();
 
   await page.keyboard.press("Tab");
   await expect(page.locator("#theme-toggle")).toBeFocused();

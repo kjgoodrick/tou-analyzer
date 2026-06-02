@@ -63,7 +63,7 @@ test("restores saved sample data after reload and clears back to empty state", a
   await expect(page.locator("#import-status")).toContainText(/intervals loaded from Utah residential sample profile \(2021-2023\)/i, { timeout: 45_000 });
   await expect(page.locator("#dashboard")).toBeVisible();
 
-  await page.getByRole("button", { name: "Clear saved data" }).click();
+  await page.getByRole("button", { name: "Clear current data" }).click();
   await expect(page.locator("#dashboard")).toBeHidden();
   await expect(page.getByText("No data loaded. Import a local file or load the sample dataset.")).toBeVisible();
   watcher.assertNoErrors();

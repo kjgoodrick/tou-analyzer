@@ -19,6 +19,7 @@ const LOAD_OBJECTS_BATCH_SIZE = 250;
 
 let connectorPromise: Promise<ReturnType<typeof vg.wasmConnector>> | null = null;
 let warmUsageDatabasePromise: Promise<void> | null = null;
+const ensureUsageTablePromises = new WeakMap<ImportResult, Promise<void>>();
 
 export { TABLE_USAGE };
 
@@ -503,6 +504,17 @@ export async function importSampleUsageObjects(
 
 export async function ensureUsageTable(result: ImportResult): Promise<void> {
   if (result.dataSource?.tableName === TABLE_USAGE && result.dataSource.loaded) return;
+  const existing = ensureUsageTablePromises.get(result);
+  if (existing) return existing;
+  const pending = ensureUsageTableUncached(result)
+    .finally(() => {
+      ensureUsageTablePromises.delete(result);
+    });
+  ensureUsageTablePromises.set(result, pending);
+  return pending;
+}
+
+async function ensureUsageTableUncached(result: ImportResult): Promise<void> {
   if (result.dataSource?.file) {
     if (result.dataSource.file.canonical) {
       await loadCanonicalUsageView(result.dataSource.file);
