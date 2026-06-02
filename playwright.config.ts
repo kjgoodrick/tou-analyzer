@@ -12,7 +12,7 @@ export default defineConfig({
   fullyParallel: false,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 2 : 0,
-  workers: 1,
+  workers: process.env.CI ? 1 : 3,
   reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : "html",
   use: {
     actionTimeout: 10 * 1000,

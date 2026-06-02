@@ -1,5 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
+export const APP_READY_TIMEOUT_MS = 15_000;
+
 interface CapturedIssue {
   message: string;
   source: "console" | "pageerror";
@@ -40,7 +42,7 @@ export async function gotoApp(page: Page): Promise<void> {
 
 export async function loadSampleData(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Load sample data" }).click();
-  await expect(page.locator("#import-status")).toContainText(/intervals loaded from/i, { timeout: 45_000 });
+  await expect(page.locator("#import-status")).toContainText(/intervals loaded from/i, { timeout: APP_READY_TIMEOUT_MS });
   await expect(page.locator("#dashboard")).toBeVisible();
   await expect(page.locator("#recommendation-title")).toHaveText(/TOU/i);
 }
@@ -58,7 +60,7 @@ export async function clearSavedData(page: Page): Promise<void> {
 }
 
 export async function waitForCharts(page: Page): Promise<void> {
-  await expect(page.locator("#usage-chart .plot")).toHaveCount(3, { timeout: 45_000 });
+  await expect(page.locator("#usage-chart .plot")).toHaveCount(3, { timeout: APP_READY_TIMEOUT_MS });
   await expect(page.locator("#usage-chart svg")).toHaveCount(3);
 
   for (const selector of [
@@ -68,7 +70,7 @@ export async function waitForCharts(page: Page): Promise<void> {
     "#annual-bills-chart svg",
     "#annual-peak-chart svg"
   ]) {
-    await expect(page.locator(selector)).toBeVisible({ timeout: 45_000 });
+    await expect(page.locator(selector)).toBeVisible({ timeout: APP_READY_TIMEOUT_MS });
   }
 }
 

@@ -1,6 +1,7 @@
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 import {
+  APP_READY_TIMEOUT_MS,
   clearSavedData,
   expectMetric,
   gotoApp,
@@ -15,7 +16,9 @@ test("imports a small CSV fixture and shows expected summary values", async ({ p
   await gotoApp(page);
   await page.locator("#file-input").setInputFiles(path.join(import.meta.dirname, "fixtures/small-usage.csv"));
 
-  await expect(page.locator("#import-status")).toContainText("6 intervals loaded from small-usage.csv", { timeout: 45_000 });
+  await expect(page.locator("#import-status")).toContainText("6 intervals loaded from small-usage.csv", {
+    timeout: APP_READY_TIMEOUT_MS
+  });
   await expect(page.locator("#dashboard")).toBeVisible();
   await expectMetric(page, "On-peak", "8.3%", "3 kWh");
   await expectMetric(page, "Off-peak", "91.7%", "33 kWh");
@@ -60,7 +63,9 @@ test("restores saved sample data after reload and clears back to empty state", a
   await loadSampleData(page);
   await page.reload({ waitUntil: "domcontentloaded" });
 
-  await expect(page.locator("#import-status")).toContainText(/intervals loaded from Utah residential sample profile \(2021-2023\)/i, { timeout: 45_000 });
+  await expect(page.locator("#import-status")).toContainText(/intervals loaded from Utah residential sample profile \(2021-2023\)/i, {
+    timeout: APP_READY_TIMEOUT_MS
+  });
   await expect(page.locator("#dashboard")).toBeVisible();
 
   await page.getByRole("button", { name: "Clear current data" }).click();
@@ -75,7 +80,9 @@ test("shows a user-facing error for a malformed CSV upload", async ({ page }) =>
   await gotoApp(page);
   await page.locator("#file-input").setInputFiles(path.join(import.meta.dirname, "fixtures/malformed-usage.csv"));
 
-  await expect(page.locator("#import-status")).toHaveText("No valid usage rows were found.", { timeout: 45_000 });
+  await expect(page.locator("#import-status")).toHaveText("No valid usage rows were found.", {
+    timeout: APP_READY_TIMEOUT_MS
+  });
   await expect(page.locator("#import-status")).toHaveClass(/error/);
   await expect(page.locator("#dashboard")).toBeHidden();
   watcher.assertNoErrors();
