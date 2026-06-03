@@ -2,6 +2,7 @@ import * as vg from "@uwdata/vgplot";
 import { formatNumber } from "./format";
 import { TABLE_USAGE } from "./data";
 import { ensureUsageTable, loadObjectsTable, queryJson, execSql } from "./mosaicData";
+import { createUtilityTimeTickFormat } from "./plotTimeFormat";
 import { ImportResult, RateComparison } from "./types";
 import { ANALYZER_UTILITY_TIME_ZONE } from "./utilityConfig";
 
@@ -161,16 +162,7 @@ function source(table: string, filterBy?: unknown) {
   return vg.from(table, { filterBy, optimize: false });
 }
 
-function utilityTimeTickFormat(value: unknown): string {
-  const date = value instanceof Date ? value : new Date(String(value));
-  if (Number.isNaN(date.getTime())) return String(value);
-  return new Intl.DateTimeFormat("en-US", {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    timeZone: ANALYZER_UTILITY_TIME_ZONE
-  }).format(date);
-}
+const utilityTimeTickFormat = createUtilityTimeTickFormat(ANALYZER_UTILITY_TIME_ZONE);
 
 function commonOptions(width: number, height: number) {
   return [

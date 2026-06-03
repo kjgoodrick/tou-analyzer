@@ -66,6 +66,8 @@ describe("data import", () => {
     expect(sql.createTableSql).toContain("AS timestamp_end_instant");
     expect(sql.createTableSql).toContain("ORDER BY timestamp_instant, source_row");
     expect(sql.createTableSql).not.toContain("utility_time_zone");
+    expect(sql.createTableSql).not.toContain("regexp_matches");
+    expect(sql.createTableSql).not.toContain("CASE");
     expect(sql.createTableSql).not.toContain("REPLACE(timestamp_text");
     expect(sql.createTableSql).not.toContain("try_strptime");
     expect(sql.createTableSql).not.toContain("read_date_text");
@@ -86,6 +88,7 @@ describe("data import", () => {
     expect(sql.createTableSql).toContain("NULLIF(TRIM(CAST(\"timestamp_local_text\" AS VARCHAR)), '') AS timestamp_local_text");
     expect(sql.createTableSql).toContain("TRY_CAST(\"timestamp_instant\" AS TIMESTAMPTZ) AS timestamp_instant");
     expect(sql.createTableSql).not.toContain("TRY_CAST(\"timestamp_local\" AS TIMESTAMPTZ) AS timestamp_instant");
+    expect(sql.createTableSql).not.toContain("regexp_matches");
     expect(sql.createTableSql).toContain("timezone('America/Denver', timestamp_instant) AS timestamp_local");
     expect(sql.createTableSql).not.toContain("utility_time_zone");
     expect(sql.createTableSql).toContain("ORDER BY timestamp_instant, source_row");
@@ -100,6 +103,8 @@ describe("data import", () => {
       "America/Los_Angeles"
     );
     expect(sql.createTableSql).toContain("timezone('America/Los_Angeles', timestamp_instant) AS timestamp_local");
+    expect(sql.createTableSql).toContain("TRY_CAST(\"timestamp_local\" AS TIMESTAMPTZ) AS timestamp_instant");
+    expect(sql.createTableSql).not.toContain("regexp_matches");
   });
 
   it("rejects files that are not extension CSVs or canonical Parquet tables", () => {
