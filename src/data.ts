@@ -69,11 +69,20 @@ export function buildUsageNormalizationSql(
   const qRaw = sqlIdentifier(rawTable);
   const qOutput = sqlIdentifier(outputTable);
 
+  const siteColumn = optionalColumn(columnInfo, "site_name");
+  function textField(name: string, fallback: string): string {
+    const column = optionalColumn(columnInfo, name);
+    return column ? `COALESCE(NULLIF(trim(CAST(${sqlIdentifier(column.name)} AS VARCHAR)), ''), ${sqlString(fallback)})` : sqlString(fallback);
+  }
+  const siteFields = siteColumn ? `${textField("site_name", "Unknown")} AS site_name,
+    ${textField("item_number", "")} AS item_number, ${textField("meter_number", "")} AS meter_number,` : "";
+  const partition = siteColumn ? "PARTITION BY site_name, meter_number " : "";
   const createTableSql = `
 CREATE OR REPLACE TABLE ${qOutput} AS
 WITH parsed AS (
   SELECT
     row_number() OVER () AS source_row,
+    ${siteFields}
     ${timestampLocalTextExpr} AS timestamp_local_text,
     ${timestampInstantExpr} AS timestamp_instant,
     TRY_CAST(${usageColumn} AS DOUBLE) AS usage_raw
@@ -97,7 +106,7 @@ sequenced AS (
   SELECT
     *,
     COALESCE(
-      lead(timestamp_instant) OVER (ORDER BY timestamp_instant, source_row),
+      lead(timestamp_instant) OVER (${partition}ORDER BY timestamp_instant, source_row),
       timestamp_instant + INTERVAL 1 HOUR
     ) AS timestamp_end_instant
   FROM localized
@@ -109,6 +118,7 @@ SELECT
   timestamp_instant,
   timezone(${utilityTimeZoneLiteral}, timestamp_end_instant) AS timestamp_end_local,
   timestamp_end_instant,
+  ${siteColumn ? "site_name, item_number, meter_number, greatest(-usage_raw, 0) AS clipped_kwh," : ""}
   CAST(source_row AS INTEGER) AS interval_index,
   strftime(timestamp_local, '%Y-%m-%d') AS read_date,
   strftime(timestamp_local, '%H:%M') AS read_time,

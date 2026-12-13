@@ -65,3 +65,5 @@ Supported import paths:
 - Approved CSV imports from the Utility Energy Downloader extension bridge.
   Approved extension imports are converted to Parquet in this browser for
   future reloads.
+
+Multi-site CSV files can include `site_name`, `item_number`, and `meter_number` alongside `timestamp_local` and `usage_kwh`. Upload the combined file or approve **All sites** in the extension. Use **Site** to switch the charts and rate comparison between meters in the saved import. The analyzer remembers the selected site in this browser.

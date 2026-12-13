@@ -87,3 +87,29 @@ test("shows a user-facing error for a malformed CSV upload", async ({ page }) =>
   await expect(page.locator("#dashboard")).toBeHidden();
   watcher.assertNoErrors();
 });
+
+test("switches meters within a saved multi-site CSV", async ({ page }) => {
+  await gotoApp(page);
+  const csv = [
+    "site_name,item_number,meter_number,timestamp_local,usage_kwh",
+    "North,01,001,2026-07-01T18:00:00-06:00,3",
+    "South,02,002,2026-07-01T18:00:00-06:00,9",
+    "Unknown,,,2026-07-01T18:00:00-06:00,1"
+  ].join("\n");
+  await page.locator("#file-input").setInputFiles({
+    name: "sites.csv", mimeType: "text/csv", buffer: Buffer.from(csv)
+  });
+  const sites = page.getByRole("combobox", { name: "Site", exact: true });
+  await expect(sites.locator("option:checked")).toHaveText("Item #01 · Meter #001", { timeout: APP_READY_TIMEOUT_MS });
+  await expectMetric(page, "On-peak", "100%", "3 kWh");
+  await sites.selectOption({ label: "Item #02 · Meter #002" });
+  await expect(page.locator("#site-address")).toHaveText("South");
+  await expectMetric(page, "On-peak", "100%", "9 kWh");
+  await page.reload();
+  await expect(sites.locator("option:checked")).toHaveText("Item #02 · Meter #002");
+  await sites.selectOption({ label: "Unknown" });
+  await expectMetric(page, "On-peak", "100%", "1 kWh");
+  await expect(page.locator("#site-address")).toBeHidden();
+  await expect(page.locator("#import-status")).not.toContainText("Catalog Error");
+  await waitForCharts(page);
+});

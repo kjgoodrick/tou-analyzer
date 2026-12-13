@@ -73,9 +73,9 @@ function savedSummary(result: ImportResult): SavedImportSummary {
     sourceName: result.sourceName,
     sourceKind: result.sourceKind,
     importedAt: result.importedAt,
-    intervalCount: importIntervalCount(result),
-    loadedStart: result.usageSummary?.loadedStart,
-    loadedEnd: result.usageSummary?.loadedEnd
+    intervalCount: result.sites?.reduce((sum, site) => sum + site.intervalCount, 0) ?? importIntervalCount(result),
+    loadedStart: result.sites?.map(site => site.loadedStart).sort()[0] ?? result.usageSummary?.loadedStart,
+    loadedEnd: result.sites?.map(site => site.loadedEnd).sort().at(-1) ?? result.usageSummary?.loadedEnd
   };
 }
 
@@ -116,6 +116,8 @@ export async function saveCurrentImport(result: ImportResult): Promise<ImportRes
     await requestResult(store.put(summary.id, CURRENT_ID_KEY));
     await requestResult(store.put(saved, CURRENT_KEY));
   });
+  // Only the persisted copy needs to rebuild its database view on reload.
+  if (saved.dataSource && result.dataSource?.loaded) saved.dataSource.loaded = true;
   return saved;
 }
 

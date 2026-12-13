@@ -37,7 +37,20 @@ export interface UsageSummary {
   offPeakKwh: number;
 }
 
+export interface UsageSite {
+  intervalCount: number;
+  loadedStart: string;
+  loadedEnd: string;
+  site_name: string;
+  item_number: string;
+  meter_number: string;
+  negativeRowsClipped: number;
+  kwhClippedToZero: number;
+}
+
 export interface ImportResult {
+  sites?: UsageSite[];
+  selectedSite?: number;
   id?: string;
   rows: UsageInterval[];
   importedAt: string;
