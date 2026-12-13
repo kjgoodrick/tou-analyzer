@@ -8,7 +8,7 @@ import {
   UsageColumnInfo
 } from "./data";
 import { utahSchedule1Holidays } from "./holidays";
-import { ImportResult, MonthlyUsageAggregate, StoredUsageFile, UsageInterval, UsageSummary } from "./types";
+import { ImportResult, MonthlyUsageAggregate, StoredUsageFile, UsageInterval, UsageSite, UsageSummary } from "./types";
 import { ANALYZER_UTILITY_TIME_ZONE } from "./utilityConfig";
 
 const RAW_USAGE_TABLE = "energy_usage_import_raw";
@@ -143,7 +143,7 @@ function compactDate(value: string | undefined): string | null {
   return /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : null;
 }
 
-function safeCanonicalFileName(sourceName: string, usageSummary?: UsageSummary): string {
+function safeCanonicalFileName(sourceName: string, usageSummary?: Pick<UsageSummary, "loadedStart" | "loadedEnd">): string {
   const base = sourceName
     ? safeNameSegment(sourceName)
     : "usage";
@@ -183,7 +183,7 @@ async function loadRawFileTable(file: StoredUsageFile): Promise<string> {
   const fileName = await registerFile(file);
   const load = file.kind === "parquet"
     ? vg.loadParquet(RAW_USAGE_TABLE, fileName, { replace: true, select: ["*"] })
-    : vg.loadCSV(RAW_USAGE_TABLE, fileName, { replace: true, select: ["*"] });
+    : vg.loadCSV(RAW_USAGE_TABLE, fileName, { all_varchar: true, header: true, replace: true, select: ["*"] });
   await execSql(load);
   return fileName;
 }
@@ -191,6 +191,7 @@ async function loadRawFileTable(file: StoredUsageFile): Promise<string> {
 async function createNormalizedUsageTableFromFile(file: StoredUsageFile): Promise<{
   statsSql: string;
   registeredFileName: string;
+  sites?: UsageSite[];
 }> {
   const registeredFileName = await loadRawFileTable(file);
   const columns = await tableColumns(RAW_USAGE_TABLE);
@@ -202,7 +203,18 @@ async function createNormalizedUsageTableFromFile(file: StoredUsageFile): Promis
   );
   await dropRelation(TABLE_USAGE);
   await execSql(createTableSql);
-  return { statsSql, registeredFileName };
+  const sites = columns.some(col => col.name.toLowerCase() === "site_name")
+    ? await queryJson<UsageSite & Record<string, unknown>>(`SELECT site_name, meter_number,
+        first(item_number ORDER BY timestamp_instant DESC, interval_index DESC) AS item_number,
+        CAST(count(*) AS INTEGER) AS "intervalCount",
+        strftime(min(timestamp_local), '%Y-%m-%dT%H:%M:%S') AS "loadedStart",
+        strftime(max(timestamp_local), '%Y-%m-%dT%H:%M:%S') AS "loadedEnd",
+        CAST(count(*) FILTER (WHERE clipped_kwh > 0) AS INTEGER) AS "negativeRowsClipped",
+        sum(clipped_kwh) AS "kwhClippedToZero"
+      FROM ${sqlIdentifier(TABLE_USAGE)} GROUP BY site_name, meter_number
+      ORDER BY site_name = 'Unknown', site_name, meter_number`)
+    : undefined;
+  return { statsSql, registeredFileName, sites };
 }
 
 function numberFromStat(value: unknown): number {
@@ -379,7 +391,7 @@ FROM classified
   };
 }
 
-async function writeCanonicalParquet(sourceName: string, usageSummary?: UsageSummary): Promise<StoredUsageFile> {
+async function writeCanonicalParquet(sourceName: string, usageSummary?: Pick<UsageSummary, "loadedStart" | "loadedEnd">): Promise<StoredUsageFile> {
   const fileName = safeCanonicalFileName(sourceName, usageSummary);
   await execSql(`COPY ${sqlIdentifier(TABLE_USAGE)} TO ${sqlString(fileName)} (FORMAT PARQUET)`);
   const db = await duckdb();
@@ -394,8 +406,11 @@ async function writeCanonicalParquet(sourceName: string, usageSummary?: UsageSum
   };
 }
 
-async function loadCanonicalUsageView(file: StoredUsageFile): Promise<void> {
-  const fileName = await registerFile(file);
+const registeredCanonicalFiles = new WeakMap<StoredUsageFile, string>();
+
+async function loadCanonicalUsageView(file: StoredUsageFile, site?: UsageSite): Promise<void> {
+  const fileName = registeredCanonicalFiles.get(file) ?? await registerFile(file);
+  registeredCanonicalFiles.set(file, fileName);
   await dropRelation(TABLE_USAGE);
   await execSql(`
 CREATE VIEW ${sqlIdentifier(TABLE_USAGE)} AS
@@ -413,6 +428,7 @@ SELECT
   CAST(usage_kwh AS DOUBLE) AS usage_kwh,
   CAST(source AS VARCHAR) AS source
 FROM read_parquet(${sqlString(fileName)})
+${site ? `WHERE site_name = ${sqlString(site.site_name)} AND meter_number = ${sqlString(site.meter_number)}` : ""}
 `.trim());
 }
 
@@ -423,27 +439,48 @@ export async function importUsageFile(file: File, options: { displayName?: strin
 
   await warmUsageDatabase();
   const storedFile = await storedUsageFileFromFile(file);
-  const { statsSql, registeredFileName } = await createNormalizedUsageTableFromFile(storedFile);
+  return importStoredFile(storedFile, options.displayName?.trim() || file.name);
+}
 
-  const stats = await clippedUsageStats(statsSql);
-  const { monthlyUsage, usageSummary } = await usageMetricsFromTable();
-  const displayName = options.displayName?.trim() || file.name;
-  const canonicalFile = await writeCanonicalParquet(displayName, usageSummary);
+async function importStoredFile(storedFile: StoredUsageFile, displayName: string): Promise<ImportResult> {
+  const { statsSql, registeredFileName, sites } = await createNormalizedUsageTableFromFile(storedFile);
+  const firstSite = sites?.[0];
+  const stats = firstSite ?? await clippedUsageStats(statsSql);
+  const singleStreamMetrics = firstSite ? undefined : await usageMetricsFromTable();
+  const coverage = sites?.length ? {
+    loadedStart: sites.map(site => site.loadedStart).sort()[0],
+    loadedEnd: sites.map(site => site.loadedEnd).sort().at(-1)!
+  } : singleStreamMetrics?.usageSummary;
+  const canonicalFile = await writeCanonicalParquet(displayName, coverage);
   await dropRelation(RAW_USAGE_TABLE);
   await (await duckdb()).dropFile(registeredFileName).catch(() => undefined);
-  await loadCanonicalUsageView(canonicalFile);
-  const importedAt = new Date().toISOString();
+  await loadCanonicalUsageView(canonicalFile, firstSite);
+  const metrics = singleStreamMetrics ?? await usageMetricsFromTable();
   const result = importResultFromUsageTable({
-    importedAt,
-    sourceName: file.name,
-    displayName,
-    sourceKind: storedFile.kind,
-    ...stats,
-    monthlyUsage,
-    usageSummary,
-    file: canonicalFile
+    importedAt: new Date().toISOString(), sourceName: storedFile.name, sourceKind: storedFile.kind,
+    displayName, ...stats, ...metrics, file: canonicalFile
   });
-  return result;
+  return firstSite ? {...result, sites, selectedSite: 0} : result;
+}
+
+export async function selectUsageSite(result: ImportResult, index: number): Promise<ImportResult> {
+  const site = result.sites?.[index];
+  const dataSource = result.dataSource;
+  const file = dataSource?.file;
+  if (!site || !file || !dataSource) throw new Error("The selected site is unavailable.");
+  // Charts can still be restoring the previous site when the first change arrives.
+  // Wait for that shared initialization before replacing the same DuckDB view.
+  await ensureUsageTable(result);
+  await loadCanonicalUsageView(file, site);
+  const metrics = await usageMetricsFromTable();
+  return {
+    ...result,
+    ...metrics,
+    selectedSite: index,
+    negativeRowsClipped: site.negativeRowsClipped,
+    kwhClippedToZero: site.kwhClippedToZero,
+    dataSource: { ...dataSource, loaded: true, rowCount: metrics.usageSummary.intervalCount }
+  };
 }
 
 export async function importExtensionUsageCsv(
@@ -459,25 +496,7 @@ export async function importExtensionUsageCsv(
     bytes: bytesToArrayBuffer(encoded),
     mimeType
   };
-  const { statsSql, registeredFileName } = await createNormalizedUsageTableFromFile(csvFile);
-  const stats = await clippedUsageStats(statsSql);
-  const { monthlyUsage, usageSummary } = await usageMetricsFromTable();
-  const displayName = options.displayName?.trim() || "Utility Energy Downloader import";
-  const canonicalFile = await writeCanonicalParquet(displayName, usageSummary);
-  await dropRelation(RAW_USAGE_TABLE);
-  await (await duckdb()).dropFile(registeredFileName).catch(() => undefined);
-  await loadCanonicalUsageView(canonicalFile);
-  const importedAt = new Date().toISOString();
-  return importResultFromUsageTable({
-    importedAt,
-    sourceName,
-    displayName,
-    sourceKind: "csv",
-    ...stats,
-    monthlyUsage,
-    usageSummary,
-    file: canonicalFile
-  });
+  return importStoredFile(csvFile, options.displayName?.trim() || "Utility Energy Downloader import");
 }
 
 export async function importSampleUsageObjects(
@@ -517,7 +536,7 @@ export async function ensureUsageTable(result: ImportResult): Promise<void> {
 async function ensureUsageTableUncached(result: ImportResult): Promise<void> {
   if (result.dataSource?.file) {
     if (result.dataSource.file.canonical) {
-      await loadCanonicalUsageView(result.dataSource.file);
+      await loadCanonicalUsageView(result.dataSource.file, result.sites?.[result.selectedSite ?? 0]);
       result.dataSource = {
         ...result.dataSource,
         tableName: TABLE_USAGE,

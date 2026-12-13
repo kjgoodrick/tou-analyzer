@@ -46,3 +46,22 @@ test("does not redraw charts for mobile height-only viewport changes", async ({ 
   await expect.poll(() => plotElementTags(page, "#monthly-profile-chart .plot")).toEqual(monthlyProfilePlotTags);
   watcher.assertNoErrors();
 });
+
+test("keeps the meter and full service address readable on mobile", async ({ page }) => {
+  await gotoApp(page);
+  const address = "1234 E MOUNTAIN VIEW DRIVE UNIT 502 COTTONWOOD HEIGHTS UT";
+  await page.locator("#file-input").setInputFiles({
+    name: "meters.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from([
+      "site_name,item_number,meter_number,timestamp_local,usage_kwh",
+      `${address},02,00123456,2026-07-01T18:00:00-06:00,3`,
+      "Unknown,,,2026-07-01T18:00:00-06:00,1"
+    ].join("\n"))
+  });
+  const site = page.getByRole("combobox", { name: "Site", exact: true });
+  await expect(site.locator("option:checked")).toHaveText("Item #02 · Meter #00123456");
+  await expect(site).toHaveAccessibleDescription(address);
+  await expect(page.locator("#site-address")).toBeVisible();
+  expect(await page.locator("#import").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+});

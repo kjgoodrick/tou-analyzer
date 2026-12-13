@@ -296,7 +296,8 @@ main {
 }
 
 .import-name-field span,
-.saved-imports label > span {
+.saved-imports label > span,
+.usage-site label {
   color: var(--accent-2);
   font-family: var(--font-sans);
   font-size: 10px;
@@ -336,6 +337,28 @@ main {
   align-items: end;
   border-top: 1px solid var(--line);
   padding-top: 12px;
+}
+
+.usage-site {
+  display: grid;
+  grid-column: 1 / -1;
+  min-width: 0;
+  gap: 6px;
+}
+
+.usage-site select {
+  min-width: 0;
+  width: 100%;
+}
+
+#site-address {
+  color: var(--muted);
+  font: 0.9rem/1.4 var(--font-sans);
+  overflow-wrap: anywhere;
+}
+
+#site-address:empty {
+  display: none;
 }
 
 .saved-import-actions {

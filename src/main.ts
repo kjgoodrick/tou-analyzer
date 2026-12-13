@@ -24,7 +24,7 @@ import {
   setCurrentImportId
 } from "./storage";
 import { renderSummaryCharts, renderUsageChart, type ChartResizeHandle } from "./charts";
-import { importUsageFile, warmUsageDatabase } from "./mosaicData";
+import { ensureUsageTable, selectUsageSite, importUsageFile, warmUsageDatabase } from "./mosaicData";
 import {
   BillingAssumptions,
   CustomerClassId,
@@ -179,6 +179,7 @@ function rootMarkup(): string {
             <button id="clear-data" class="ghost" type="button">Clear current data</button>
           </div>
           ${savedImportsMarkup()}
+          ${siteSelectorMarkup()}
           <div id="import-status" class="import-status"></div>
         </div>
       </section>
@@ -462,6 +463,26 @@ function savedImportsMarkup(): string {
   `;
 }
 
+function siteSelectorMarkup(): string {
+  const sites = currentImport?.sites;
+  if (!sites || sites.length < 2) return "";
+  const selected = currentImport?.selectedSite ?? 0;
+  const options = sites.map((site, index) => {
+    const identifiers = [site.item_number && `Item #${site.item_number}`, site.meter_number && `Meter #${site.meter_number}`].filter(Boolean).join(" · ");
+    const duplicate = sites.some(other => other !== site && other.meter_number === site.meter_number && other.item_number === site.item_number);
+    const label = identifiers && duplicate ? `${identifiers} — ${site.site_name}` : identifiers || site.site_name;
+    return `<option value="${index}" ${index === selected ? "selected" : ""}>${escapeHtml(label)}</option>`;
+  });
+  const site = sites[selected];
+  return `
+    <div class="usage-site">
+      <label for="usage-site">Site</label>
+      <select id="usage-site" aria-describedby="site-address">${options.join("")}</select>
+      <span id="site-address">${site?.meter_number || site?.item_number ? escapeHtml(site.site_name) : ""}</span>
+    </div>
+  `;
+}
+
 function savedImportOptionLabel(summary: SavedImportSummary): string {
   const range = summary.loadedStart && summary.loadedEnd
     ? ` (${summary.loadedStart.slice(0, 10)} to ${summary.loadedEnd.slice(0, 10)})`
@@ -489,6 +510,16 @@ function bindStaticEvents(): void {
   themeMedia.addEventListener("change", () => {
     if (selectedTheme() === "system") setTheme("system");
     else updateThemeButton(selectedTheme());
+  });
+
+  document.querySelector<HTMLSelectElement>("#usage-site")?.addEventListener("change", async event => {
+    const dataset = currentImport;
+    if (!dataset) return;
+    const select = event.currentTarget as HTMLSelectElement;
+    select.disabled = true;
+    await runImport(() => selectUsageSite(dataset, Number(select.value)));
+    select.disabled = false;
+    select.value = String(currentImport?.selectedSite ?? 0);
   });
 
   document.querySelector<HTMLInputElement>("#file-input")?.addEventListener("change", async event => {
@@ -819,6 +850,9 @@ function bindSegmented(selector: string, value: string, onChange: (value: string
 }
 
 async function runImport(loader: () => Promise<ImportResult>): Promise<void> {
+  const importControls = document.querySelector<HTMLElement>(".import-grid");
+  if (importControls?.inert) return;
+  if (importControls) importControls.inert = true;
   chartRenderGeneration += 1;
   resetChartHandles();
   setImportStatus("Loading data...");
@@ -829,7 +863,14 @@ async function runImport(loader: () => Promise<ImportResult>): Promise<void> {
     savedImports = await loadSavedImportSummaries();
     render();
   } catch (error) {
+    if (currentImport?.dataSource) {
+      currentImport.dataSource.loaded = false;
+      await ensureUsageTable(currentImport);
+      render();
+    }
     setImportStatus(error instanceof Error ? error.message : String(error), true);
+  } finally {
+    if (importControls) importControls.inert = false;
   }
 }
 
@@ -843,8 +884,7 @@ async function requestCsvFromExtensionWithApprovalWait(): Promise<ImportResult> 
     } catch (error) {
       if (!(error instanceof ExtensionApprovalRequiredError)) throw error;
       if (!approvalMessageShown) {
-        const rowCount = error.rowCount ? ` ${formatNumber(error.rowCount)} saved intervals are ready to share.` : "";
-        setImportStatus(`Approve sharing in the Utility Energy Downloader extension.${rowCount} This page will import automatically after approval.`);
+        setImportStatus("Approve sharing in Utility Energy Downloader. Your selected sites will import automatically after approval.");
         approvalMessageShown = true;
       }
       if (Date.now() - startedAt > EXTENSION_APPROVAL_TIMEOUT_MS) {
