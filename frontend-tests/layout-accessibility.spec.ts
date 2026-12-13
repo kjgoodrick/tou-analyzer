@@ -72,7 +72,7 @@ test("has accessible names and keyboard focus for core controls", async ({ page 
   await expect(page.getByRole("button", { name: "Import from extension" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Load sample data" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Clear current data" })).toBeVisible();
-  const policy = page.getByRole("contentinfo").getByRole("link", { name: "Utility Energy Downloader privacy policy" });
+  const policy = page.getByRole("contentinfo").getByRole("link", { name: "Privacy Policy", exact: true });
   await expect(policy).toBeVisible();
   await expect(policy).toHaveAttribute("href", "https://github.com/kjgoodrick/utility-energy-downloader/blob/main/PRIVACY.md");
 
