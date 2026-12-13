@@ -72,6 +72,9 @@ test("has accessible names and keyboard focus for core controls", async ({ page 
   await expect(page.getByRole("button", { name: "Import from extension" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Load sample data" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Clear current data" })).toBeVisible();
+  const policy = page.getByRole("contentinfo").getByRole("link", { name: "Utility Energy Downloader privacy policy" });
+  await expect(policy).toBeVisible();
+  await expect(policy).toHaveAttribute("href", "https://github.com/kjgoodrick/utility-energy-downloader/blob/main/PRIVACY.md");
 
   await page.keyboard.press("Tab");
   await expect(page.locator("#theme-toggle")).toBeFocused();
@@ -80,6 +83,7 @@ test("has accessible names and keyboard focus for core controls", async ({ page 
 
   await loadSampleData(page);
   await expectNoUnnamedButtons(page);
+  await expect(policy).toBeVisible();
   await expect(page.getByLabel("Residence type")).toBeVisible();
   await expect(page.locator("#service-phase")).toBeVisible();
   await expect(page.getByLabel("Paperless billing credit")).toBeVisible();
